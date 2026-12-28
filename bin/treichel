@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+self=${BASH_SOURCE[0]}
+while [[ -L $self ]]; do
+  link=$(readlink "$self")
+  if [[ $link == /* ]]; then self=$link; else self=$(dirname "$self")/$link; fi
+done
+# shellcheck source-path=SCRIPTDIR source=../lib/treichel.sh
+source "$(dirname "$self")/../lib/treichel.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: treichel [--json] COMMAND
+
+Products, no token needed:
+  search [OPTIONS] TERM...       Search each TERM. Quote a term that has several words
+    --limit N                    Results per term, 1 to 50. The default is 10
+    --sort ORDER                 relevance, price, value (per kg, liter or unit) or discount
+    --department D               Search one department, by ID or part of its name
+    --max PRICE                  Highest price in BRL
+  offers [OPTIONS] [TERM...]     The same as search --sort discount
+  sync                           Update the search index now. search does it every 7 days
+  show SKU...                    Full details of the SKUs, as JSON
+  departments                    List department IDs and names
+  catalog [--department D] DIR   Download the catalogue to DIR
+
+Cart:
+  login                          Read the cart token from stdin and save it
+  logout                         Delete the saved token
+  cart                           Show the cart
+  add SKU[:QUANTITY]...          Add to the cart
+  set SKU:QUANTITY...            Set the exact quantity. 0 removes the SKU
+  remove SKU...                  Remove from the cart
+
+This tool cannot place an order. Check out on the store's website.
+EOF
+}
+
+fail() {
+  _treichel_error "$*"
+  exit 2
+}
+
+table() { column -t -s $'\t'; }
+
+# shellcheck disable=SC2016
+money='def money: if . == null then "-" else (. * 100 | round | tostring | ("00" + .)[-([length, 3] | max):] | .[:-2] + "." + .[-2:]) end;'
+
+print_products() {
+  if ((json)); then cat; else
+    result=$(cat)
+    [[ -n $result ]] || return 1
+    jq -r '"# " + (if .query == "" then "all products" else .query end)
+      + if .total == 0 then ": nothing found"
+        elif .match == "some" then ": no product has all these words. These products have some of them"
+        else ": \(.items | length) of \(.total)" end' <<<"$result"
+    if [[ $(jq '.items | length' <<<"$result") != 0 ]]; then
+      jq -r "$money"' ["SKU", "PRICE", "COMPARE", "CATEGORY", "NAME"], (.items[]
+        | [.sku, (.package_price | money), (if .compare_price then "\(.compare_price | money)/\(.compare_unit)" else "-" end),
+           (.subcategory // .category // "-"),
+           .name + (if .list_unit_price != null and .unit_price != null and .list_unit_price > .unit_price
+             then " (offer, \((1 - .unit_price / .list_unit_price) * 100 | round)% off)" else "" end)]) | @tsv' <<<"$result" | table
+    fi
+  fi
+}
+
+print_cart() {
+  if ((json)); then cat; else
+    jq -r "$money"' ["SKU", "QTY", "PRICE", "TOTAL", "NAME"], (.items[]
+      | [.sku, .quantity, (.package_price | money), (.total | money), .name + (if .available then "" else " (unavailable)" end)]),
+      ["", "", "", (.items_total | money), "Total of \(.items | length) products"] | map(if . == "" then "-" else . end) | @tsv' | table
+  fi
+}
+
+for tool in curl jq awk; do
+  command -v "$tool" >/dev/null || fail "$tool is not installed"
+done
+
+json=0
+if [[ ${1-} == --json ]]; then json=1; shift; fi
+command=${1-}
+if (($#)); then shift; fi
+
+case $command in
+  search | offers)
+    limit=10 sort=relevance department='' max=''
+    if [[ $command == offers ]]; then sort=discount; fi
+    while [[ ${1-} == --* ]]; do
+      case $1 in
+        --limit) limit=${2-} ;;
+        --sort) sort=${2-} ;;
+        --department) department=${2-} ;;
+        --max) max=${2-} ;;
+        *) fail "unknown option $1" ;;
+      esac
+      shift 2 || fail 'the option needs a value'
+    done
+    if (($# == 0)); then set -- ''; fi
+    status=0
+    for term in "$@"; do
+      treichel_search "$term" "$limit" "$sort" "$department" "$max" | print_products || status=1
+    done
+    exit "$status"
+    ;;
+  sync) treichel_sync ;;
+  show) treichel_show "$@" | jq '.[]' ;;
+  departments) treichel_categories | jq -r '.[] | "\(.id)\t\(.name)"' ;;
+  catalog)
+    department=
+    if [[ ${1-} == --department ]]; then
+      department=${2-}
+      shift 2 || fail 'the option needs a value'
+    fi
+    (($# == 1)) || fail 'usage: treichel catalog [--department D] DIR'
+    treichel_catalog "$1" "$department"
+    ;;
+  login)
+    (($# == 0)) || fail 'login reads the token from stdin, because the shell saves arguments in its history'
+    if [[ -t 0 ]]; then
+      printf 'Paste the cart token and press Enter. The input stays hidden: ' >&2
+      IFS= read -rs text
+      printf '\n' >&2
+    else
+      text=$(cat)
+    fi
+    cart=$(printf '%s' "$text" | treichel_login) || exit 1
+    printf 'Saved the token to %s\n' "$TREICHEL_CART_FILE" >&2
+    if [[ $(jq '.items | length' <<<"$cart") == 0 ]]; then
+      printf 'This cart is empty. If the website shows items, the token is from another cart.\n' >&2
+    fi
+    print_cart <<<"$cart"
+    ;;
+  logout) treichel_logout ;;
+  cart) treichel_cart | print_cart ;;
+  add) treichel_add "$@" | print_cart ;;
+  set) treichel_set "$@" | print_cart ;;
+  remove) treichel_remove "$@" | print_cart ;;
+  help | --help | -h) usage ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac
