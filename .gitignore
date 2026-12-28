@@ -1,0 +1,10 @@
+# Catalogue downloads
+/treichel-*/
+catalog.csv
+catalog.jsonl
+metadata.json
+
+# Browser exports can contain tokens
+*.har
+.env
+.DS_Store
