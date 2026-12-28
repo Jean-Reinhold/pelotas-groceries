@@ -1,19 +1,13 @@
 -------------------------------- MODULE Cart --------------------------------
 (* The cart commands of lib/treichel.sh, with several commands running at once,
    the user changing the same cart on the website, and responses that get lost.
-
-   The store has two write calls, and both answer with the new cart:
-   - Post names a SKU. It adds the line, or keeps the larger quantity.
-   - Update names a line number. It changes whatever product is on that line.
-   There is no conditional write, so the cart can change between read and write. *)
-EXTENDS Integers, Sequences, FiniteSets
+   The store has no conditional write, so the cart can change between read and write. *)
+EXTENDS Store, FiniteSets
 
 CONSTANTS
   Skus, Commands, MaxQty,
   WebMoves,   \* website changes that fit between the read and the end of one command
-  UseLock,    \* commands wait for each other
-  RaiseBySku, \* increases use Post. FALSE is the first version, which used Update
-  CheckAll    \* a decrease compares the whole cart. FALSE compares only its own SKU
+  UseLock     \* commands wait for each other
 
 VARIABLES
   cart,    \* sequence of [sku, qty], in the order of the website
@@ -26,6 +20,8 @@ VARIABLES
   webUsed, \* the website changed the cart at some time
   harm     \* commands that changed a SKU that they were not asked to change
 
+SameLimit(s) == MaxQty
+
 vars == <<cart, start, op, pc, seen, result, lock, moves, webUsed, harm>>
 Free == "free"
 
@@ -33,38 +29,6 @@ Line == [sku : Skus, qty : 1..MaxQty]
 Carts == {c \in UNION {[1..n -> Line] : n \in 0..Cardinality(Skus)} :
             \A i, j \in DOMAIN c : i # j => c[i].sku # c[j].sku}
 Ops == [kind : {"add"}, sku : Skus, n : 1..MaxQty] \cup [kind : {"set"}, sku : Skus, n : 0..MaxQty]
-
-Has(c, s) == \E i \in DOMAIN c : c[i].sku = s
-Pos(c, s) == CHOOSE i \in DOMAIN c : c[i].sku = s
-Qty(c, s) == IF Has(c, s) THEN c[Pos(c, s)].qty ELSE 0
-Min(a, b) == IF a < b THEN a ELSE b
-Max(a, b) == IF a > b THEN a ELSE b
-
-Post(c, s, q) ==
-  LET n == Min(q, MaxQty) IN
-  IF Has(c, s) THEN [c EXCEPT ![Pos(c, s)].qty = Max(@, n)] ELSE Append(c, [sku |-> s, qty |-> n])
-
-Update(c, i, q) ==
-  IF i \notin DOMAIN c THEN c
-  ELSE IF q = 0 THEN SubSeq(c, 1, i - 1) \o SubSeq(c, i + 1, Len(c))
-  ELSE [c EXCEPT ![i].qty = Min(q, MaxQty)]
-
------------------------------------------------------------------------------
-Want(p) == IF op[p].kind = "add" THEN Qty(seen[p], op[p].sku) + op[p].n ELSE op[p].n
-Raises(p) == Want(p) > Qty(seen[p], op[p].sku)
-Lowers(p) == Want(p) < Qty(seen[p], op[p].sku)
-
-Written(p) ==
-  LET s == op[p].sku IN
-  IF Raises(p) /\ (RaiseBySku \/ ~Has(seen[p], s)) THEN Post(cart, s, Want(p))
-  ELSE IF Raises(p) \/ Lowers(p) THEN Update(cart, Pos(seen[p], s), Want(p))
-  ELSE cart
-
-Verdict(p, response) ==
-  LET s == op[p].sku
-      own == Qty(response, s) = Want(p)
-      all == response = Update(seen[p], Pos(seen[p], s), Want(p))
-  IN IF own /\ (Lowers(p) /\ CheckAll => all) THEN "ok" ELSE "failed"
 
 Init ==
   /\ cart \in Carts /\ start = cart
@@ -84,7 +48,7 @@ Read(p) ==
   /\ UNCHANGED <<cart, start, op, result, webUsed, harm>>
 
 Finish(p, response) ==
-  /\ result' = [result EXCEPT ![p] = Verdict(p, response)]
+  /\ result' = [result EXCEPT ![p] = IF Succeeds(op[p], seen[p], response) THEN "ok" ELSE "failed"]
   /\ pc' = [pc EXCEPT ![p] = "done"]
   /\ seen' = [seen EXCEPT ![p] = <<>>]
   /\ lock' = IF UseLock THEN Free ELSE lock
@@ -95,14 +59,14 @@ Change(p, new) ==
 
 Write(p) ==
   /\ pc[p] = "write"
-  /\ Change(p, Written(p))
-  /\ Finish(p, Written(p))
+  /\ Change(p, Written(op[p], seen[p], cart))
+  /\ Finish(p, Written(op[p], seen[p], cart))
   /\ UNCHANGED <<start, op, moves, webUsed>>
 
 \* The store can process a request whose response never arrives.
 WriteLost(p) ==
   /\ pc[p] = "write"
-  /\ Change(p, Written(p)) \/ Change(p, cart)
+  /\ Change(p, Written(op[p], seen[p], cart)) \/ Change(p, cart)
   /\ pc' = [pc EXCEPT ![p] = "reread"]
   /\ UNCHANGED <<start, op, seen, result, lock, moves, webUsed>>
 

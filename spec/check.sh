@@ -18,6 +18,7 @@ CONSTANTS
   Skus = $3
   Commands = $4
   MaxQty = $5
+  Limit <- SameLimit
   WebMoves = $6
   UseLock = $7
   RaiseBySku = $8
@@ -25,7 +26,7 @@ CONSTANTS
 INVARIANTS AddsAreSafe NoSilentHarm AloneIsSafe AddsAddUp
 $(if [[ $2 == pass ]]; then echo 'PROPERTY AllFinish'; fi)
 EOF
-  java -XX:+UseParallelGC -cp "$TLA2TOOLS" tlc2.TLC -workers auto -metadir "$dir/states" \
+  java -XX:+UseParallelGC -cp "$TLA2TOOLS" tlc2.TLC -noGenerateSpecTE -workers auto -metadir "$dir/states" \
     -config "$dir/Cart.cfg" "$spec" >"$dir/out" 2>&1
   if grep -q 'No error has been found' "$dir/out"; then
     actual=pass
