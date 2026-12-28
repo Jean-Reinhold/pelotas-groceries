@@ -15,7 +15,7 @@ The user talks to you, and you do the shopping with the `treichel` command. Do n
 
 ## Understand the request
 
-The store matches words. It does not understand a request such as "things for a barbecue". Turn the request into products first, then search for each product in Portuguese.
+The search matches words, also with typos and without accents. It does not understand a request such as "things for a barbecue". Turn the request into products first, then search for each product in Portuguese.
 
 - "Churrasco para 6" becomes `"costela bovina" "linguiça para churrasco" "carvão" "sal grosso" "pão de alho" "cerveja lata"`.
 - "Something for breakfast" becomes `"café torrado" "leite integral" "pão de forma" "ovos" "banana"`.
@@ -38,14 +38,16 @@ treichel show 4442
 - `PRICE` is what one unit in the cart costs, in BRL.
 - `COMPARE` is the price per kg, liter or unit. Use it to compare packages of different sizes. A `-` means that the name does not give a clear size.
 - `CATEGORY` shows what the product is. Use it to discard wrong matches, such as dog food in a search for meat.
-- `--sort value` and `offers` choose from the first 50 results.
+
+The first search on a computer, and one search every 7 days, updates the search index. That takes about four minutes, so allow ten minutes for the command or run `treichel sync` in the background first. All other searches take one or two seconds per term.
 
 When the results are poor:
 
-1. If the command says that no product has all the words, do not use those results without checking them. Search again with fewer words.
-2. Try another Portuguese name. Examples: `aipim` or `mandioca`, `bergamota` or `tangerina`, `lava roupas` or `sabão em pó`.
-3. Add `--department`. Run `treichel departments` for the names.
-4. If the product is still missing, tell the user and suggest the closest one that you found.
+1. Name the exact product. `leite integral` finds milk, but `leite` also finds condensed milk.
+2. If the command says that no product has all the words, do not use those results without checking them. Search again with fewer words.
+3. Try another Portuguese name. Examples: `aipim` or `mandioca`, `bergamota` or `tangerina`, `lava roupas` or `sabão em pó`.
+4. Add `--department`. Run `treichel departments` for the names.
+5. If the product is still missing, tell the user and suggest the closest one that you found.
 
 For a question about hundreds of products, download the catalogue and filter it with `jq`. A department takes seconds to minutes. The full catalogue takes about ten minutes.
 
@@ -70,6 +72,7 @@ treichel remove 6143
 - If the user named the products or told you to choose, add them. If the user only asked for ideas, show the list first.
 - Put all the SKUs in one `add` command.
 - If a command exits with status 1, read the message. The store can lower a quantity or refuse a SKU. Tell the user which ones.
+- If the message says that the cart changed at the same time or that its state is unknown, run `treichel cart` and compare it with the request. Do not repeat `add` before that, because it can add the products twice.
 
 After a change, reply with the products, the quantities, the prices and the cart total. Mention any substitution.
 
