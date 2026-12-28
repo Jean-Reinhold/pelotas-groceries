@@ -111,6 +111,27 @@ tests/test.sh
 
 The tests replace `curl` with a fake store. They do not use the network or your token.
 
+### The TLA+ model
+
+The store has no conditional write. You can change the cart on the website while a command runs, two commands can run at once, and an answer can get lost. [spec/Cart.tla](spec/Cart.tla) models these cases, and TLC checks every order of events in small carts:
+
+- `add` never changes another product.
+- A command that changed another product never reports success.
+- Parallel `add` commands all count, once each.
+- Every command ends.
+
+```bash
+export TLA2TOOLS=/path/to/tla2tools.jar
+spec/check.sh
+spec/live.sh 40
+```
+
+`check.sh` also checks weaker designs and expects them to fail, so you can see that the model finds the bugs.
+
+`live.sh` compares the model with the real store. It runs real commands on a new anonymous cart, adds website changes and lost answers, and lets TLC check each recorded step.
+
+One case remains. If you remove a product on the website and add another one in the fraction of a second in which a command removes the same product, the command can remove the new one without a message. The store gives no way to prevent that.
+
 ## License
 
 MIT
