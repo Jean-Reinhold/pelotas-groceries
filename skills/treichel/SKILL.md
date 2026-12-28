@@ -35,6 +35,7 @@ treichel offers --department Bebidas
 treichel show 4442
 ```
 
+- `--limit` is the number of results per term, from 1 to 50. The default is 10.
 - `PRICE` is what one unit in the cart costs, in BRL.
 - `COMPARE` is the price per kg, liter or unit. Use it to compare packages of different sizes. A `-` means that the name does not give a clear size.
 - `CATEGORY` shows what the product is. Use it to discard wrong matches, such as dog food in a search for meat.
