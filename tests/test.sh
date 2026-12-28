@@ -182,6 +182,12 @@ done
 check 'refused calls send nothing' "$(cat "$work/urls.before")" "$(cat "$work/urls")"
 check 'the token is never a curl argument' 0 "$(grep -c "$token" "$work/argv")"
 
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "$@" >"$FAKE/opened"\n' >"$work/bin/open"
+chmod +x "$work/bin/open"
+run open >/dev/null
+check 'open shows the cart page without the token' 'https://delivery.atacadotreichel.com.br/checkout/#/cart' "$(cat "$work/opened")"
+
 run logout
 check 'logout deletes the token' no "$(if [[ -e $work/config/treichel/cart ]]; then echo yes; else echo no; fi)"
 
