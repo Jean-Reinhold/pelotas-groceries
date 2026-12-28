@@ -32,6 +32,7 @@ Cart:
   add SKU[:QUANTITY]...          Add to the cart
   set SKU:QUANTITY...            Set the exact quantity. 0 removes the SKU
   remove SKU...                  Remove from the cart
+  open                           Open the cart page of the store in your browser
 
 This tool cannot place an order. Check out on the store's website.
 EOF
@@ -136,6 +137,17 @@ case $command in
   add) treichel_add "$@" | print_cart ;;
   set) treichel_set "$@" | print_cart ;;
   remove) treichel_remove "$@" | print_cart ;;
+  open)
+    # The page finds the cart through the browser's own cookies. The token must not be in this URL.
+    url=$TREICHEL_HOST/checkout/#/cart
+    for opener in open xdg-open; do
+      if command -v "$opener" >/dev/null && "$opener" "$url" >/dev/null 2>&1; then
+        printf 'Opened %s\n' "$url"
+        exit
+      fi
+    done
+    fail "could not open a browser. Open this page: $url"
+    ;;
   help | --help | -h) usage ;;
   *)
     usage >&2
