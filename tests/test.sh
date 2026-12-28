@@ -65,6 +65,12 @@ Refrigerante Coca Cola Original Pet 2,5 Litros|2.5 l
 Cerveja Amstel Lager 12x350ml|4.2 l
 Café Solúvel Em Pó Lata Leve 200g Pague 190g|0.2 kg
 Papel Higiênico Alphes 60 Metros Leve 12 Rolos Pague 11 Rolos|12 un
+Papel Higiênico Familiar 30 Metros Leve 12 Pague 11 Rolos|12 un
+Papel Higiênico Tenderly Folha Dupla 30m L12 P11|12 un
+Aparelho Barbear Gillette Prestobarba Ultra3 Lv4 Pg3|4 un
+Shampoo Clear Men Leve 400ml Pague 330ml|0.4 l
+Limpador Uau Requinte Leve1l Pague 800ml|1 l
+Fio Dental Condor Menta 50m Pague 25 Leve 50|-
 Ovos De Galinha Granja Pelotense Brancos C/30|30 un
 Guardanapo De Papel Bob 20x23cm C50|50 un
 Café Cápsula Melitta 53g Contém 10 Unidades|-
