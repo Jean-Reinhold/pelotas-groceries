@@ -38,6 +38,7 @@ treichel show 4442
 - `PRICE` is what one unit in the cart costs, in BRL.
 - `COMPARE` is the price per kg, liter or unit. Use it to compare packages of different sizes. A `-` means that the name does not give a clear size.
 - `CATEGORY` shows what the product is. Use it to discard wrong matches, such as dog food in a search for meat.
+- If the user wants a low price and good quality, compare only similar products. For paper, the store does not give the grammage (`gramatura`). Use the ply (`folha dupla`, `folha tripla`) as the closest sign, compare the price per roll and per meter, and tell the user that the grammage is unknown.
 
 The first search on a computer, and one search every 7 days, updates the search index. That takes about four minutes, so allow ten minutes for the command or run `treichel sync` in the background first. All other searches take one or two seconds per term.
 
