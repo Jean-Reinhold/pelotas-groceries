@@ -72,7 +72,18 @@ treichel catalog --department Hortifruti ./treichel-hortifruti
 
 Each search term gets its own results, so quote a term that has several words. `COMPARE` is the price per kg, liter or unit, which the tool calculates from the size in the product name. `--sort value` puts the lowest one first.
 
-When no product has all the words, the store returns products that have only some of them. The tool tells you when that happens.
+When no product has all the words, `search` shows products that have some of them, and says so.
+
+### How the search works
+
+The search combines two lists. One comes from the store, which knows some synonyms. The other comes from a local index of about 7,000 available products, and it finds words in these cases:
+
+- Missing accents and typos: `quejo mussarela`, `begramota`
+- Words that sound the same: `xampu ceda` finds Shampoo Seda
+- Plurals, joined words and shortened words: `pães`, `cocacola`, `refri`
+- Different ways to write a size: `1 litro`, `1l`, `1000ml`
+
+The first search builds the index in about four minutes. The tool updates it after 7 days, or when you run `treichel sync`. Prices always come from the store at the time of the search.
 
 Put `--json` before `search` or a cart command to get JSON.
 
