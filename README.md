@@ -4,7 +4,7 @@ An agent skill and a bash SDK for [Treichel Delivery](https://delivery.atacadotr
 
 > Preciso de coisas para um churrasco para 6 pessoas, até R$ 300.
 
-The agent works through the store's API. It does not control a browser.
+The agent works through the store's API and does not control a browser. When the cart is ready, it opens the cart page in your browser, and you check out there.
 
 It cannot place an order. The code allows three checkout calls: read the cart, add items, and change quantities. You check out on the website.
 
@@ -65,6 +65,7 @@ treichel cart
 treichel add 4442:2 6143
 treichel set 4442:1
 treichel remove 6143
+treichel open
 
 treichel departments
 treichel catalog --department Hortifruti ./treichel-hortifruti
