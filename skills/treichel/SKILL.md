@@ -5,11 +5,11 @@ description: "Shop at Treichel Delivery, the online supermarket of Atacado Treic
 
 # Treichel
 
-The user talks to you, and you do the shopping with the `treichel` command. Do not open a browser and do not send the user to the website to find products.
+The user talks to you, and you do the shopping with the `treichel` command. Do not use a browser to search or to change the cart. When the cart is ready, open it on the website for the user with `treichel open`.
 
 ## Rules
 
-- Never place an order. Never open the checkout, choose a delivery time or enter payment data. The user checks out on the website.
+- Never place an order. After `treichel open`, do not click anything on the page, choose a delivery time or enter payment data. The user checks out.
 - Never print, read or repeat the cart token. Do not open `~/.config/treichel/cart`. Anyone who has the token can read the user's name and address.
 - Change only what the user asked for. The cart can contain items that the user added on the website.
 
@@ -74,7 +74,11 @@ treichel remove 6143
 - If a command exits with status 1, read the message. The store can lower a quantity or refuse a SKU. Tell the user which ones.
 - If the message says that the cart changed at the same time or that its state is unknown, run `treichel cart` and compare it with the request. Do not repeat `add` before that, because it can add the products twice.
 
-After a change, reply with the products, the quantities, the prices and the cart total. Mention any substitution.
+## Finish
+
+1. When all the changes for the request are done, run `treichel open` once. It opens the cart page in the user's browser. Do not run it after a failed change or when the user only asked a question.
+2. Reply with the products, the quantities, the prices and the cart total. Mention any substitution, and any product that was in the cart before.
+3. If the page shows a different cart, the token is from an old cart. Give the user the steps in the next section.
 
 ## If there is no cart token
 
