@@ -12,7 +12,7 @@ This is a personal project. Treichel did not make it and does not support it.
 
 ## Install
 
-You need bash 3.2 or later, `curl` and `jq`.
+You need bash 3.2 or later, `curl`, `jq` and `awk`. The cart commands also need `flock` on Linux or `lockf` on macOS, which are normally installed.
 
 ```bash
 git clone https://github.com/Jean-Reinhold/treichel-skills.git
