@@ -32,7 +32,9 @@ def content:
     | [., (if $u == "ml" or ($u | startswith("l")) then "l" else "kg" end)]] as $sizes
   | [scan("(?i)([0-9]+) ?(?:unidades|unidade|unid|un|rolos|rolo|cápsulas|sachês|folhas|pares|fraldas)\\b|\\bc/? ?([0-9]+)\\b")
     | (.[0] // .[1]) | tonumber] as $counts
-  | test("(?i)\\bleve\\b") as $deal
+  # "Leve 12 Pague 11 Rolos", "Lv4 Pg3" and "L12 P11" give the first number.
+  | ($counts + [scan("(?i)\\b(?:leve|lv|l)[ .]?([0-9]+) ?(?:unidades|unid|un|rolos)? ?(?:pague|pg|p)[ .]?[0-9]") | .[0] | tonumber]) as $counts
+  | test("(?i)\\b(?:leve|lv|l[ .]?[0-9]+ ?p[ .]?[0-9])(?![a-z])") as $deal
   | if test("[0-9]\\.[0-9]{3}") then null
     elif $sizes != [] then
       if ($counts | any(. > 1)) or (($sizes | unique | length) > 1 and ($deal | not)) or ($sizes | map(.[1]) | unique | length) > 1
@@ -57,7 +59,9 @@ def skus: . as $p
       url: ($p.link | if startswith("/") then $host + . else . end), image_url: $i.images[0].imageUrl,
       description: $p.description
     }
-  | (if .unit != "un" then [.package_size, .unit] else $name | content end) as $content
+  | ($name | content) as $named
+  # The store lists some packs by weight by mistake, for example a pack of 24 paper rolls.
+  | (if .unit != "un" and ($named[1] != "un" or $named[0] == 1) then [.package_size, .unit] else $named end) as $content
   | .compare_unit = (if .package_price then $content[1] else null end)
   | .compare_price = (if .compare_unit == null or $content[0] <= 0 then null
       else .package_price / $content[0] * 100 | round / 100 end);
