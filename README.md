@@ -4,7 +4,7 @@ Ask your coding agent for groceries, and it fills your cart at [Treichel Deliver
 
 ![An agent compares toilet paper by price per meter, adds two packs to the cart and opens the cart page](docs/media/papel.gif)
 
-*You ask for cheap toilet paper that is still decent. The agent compares the price per roll and per meter, says that the store does not give the grammage, and adds the packs that you choose. [Watch as video](docs/media/papel.mp4). Waiting times are shortened.*
+*You ask for cheap toilet paper that is still decent. The agent compares the price per roll and per meter, says that the store does not give the grammage, and adds the packs that you choose. [Download the video](docs/media/papel.mp4?raw=true). Waiting times are shortened.*
 
 The agent uses the store's API. When the cart is ready, it opens the cart page in your browser, and you check out there. **It cannot place an order.** The code allows three checkout calls: read the cart, add items, and change quantities.
 

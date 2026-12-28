@@ -14,7 +14,7 @@ These are real sessions in [omp](https://omp.sh) with Claude Opus 5.6 on medium 
 
 ![The agent compares toilet paper and adds two packs](media/papel.gif)
 
-[Watch as video](media/papel.mp4)
+[Download the video](media/papel.mp4?raw=true)
 
 The cheapest roll costs R$ 0,87, but it has only 20 meters, so it costs about 16% more per meter than the one that the agent recommends. The store does not give the grammage, so the agent says that and compares only double-ply paper.
 
@@ -34,7 +34,7 @@ The cart on the website after the second message:
 
 ![The agent plans a barbecue and fills the cart](media/churrasco.gif)
 
-[Watch as video](media/churrasco.mp4)
+[Download the video](media/churrasco.mp4?raw=true)
 
 The store's search does not understand "a barbecue for 6". The agent turns it into a list, searches for all the products in one command, and stays below the limit.
 
@@ -52,7 +52,7 @@ The store's search does not understand "a barbecue for 6". The agent turns it in
 
 ![The agent buys the ingredients for ten bread rolls](media/paes.gif)
 
-[Watch as video](media/paes.mp4)
+[Download the video](media/paes.mp4?raw=true)
 
 The agent says how it understood the question, 10 small rolls, and gives the recipe that the quantities come from. It also offers to remove what you already have at home.
 
