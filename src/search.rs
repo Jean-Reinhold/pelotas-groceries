@@ -61,7 +61,65 @@ impl Index {
             .collect()
     }
 }
-#[allow(dead_code)] // Used by the query in the next change.
+
+impl Index {
+    /// Finds the products for a query, best first.
+    pub fn search(&self, query: &str) -> Vec<Hit> {
+        let asked = text::words(query);
+        let count = self.products.len() as f64;
+        let matches: Vec<(Matches, f64)> = asked
+            .iter()
+            .map(|word| {
+                let found = self.matches(word);
+                // Rare words say more about the product than common words.
+                let weight = (1.0 + count / (1.0 + f64::from(found.products))).ln();
+                let weight = if found.products == 0 {
+                    weight / 2.0
+                } else {
+                    weight
+                };
+                (found, weight)
+            })
+            .collect();
+        let total: f64 = matches.iter().map(|(_, weight)| weight).sum();
+
+        let mut hits = Vec::new();
+        for (product, keys) in self.products.iter().enumerate() {
+            let (mut covered, mut head, mut has_all) = (0.0, 0.0f64, true);
+            for (word, (found, weight)) in asked.iter().zip(&matches) {
+                let mut best = 0.0f64;
+                for (i, id) in keys.name.iter().enumerate() {
+                    let pair = keys
+                        .name
+                        .get(i + 1)
+                        .and_then(|next| found.pairs.get(&(*id, *next)));
+                    let score = *pair.or(found.words.get(id)).unwrap_or(&0.0);
+                    best = best.max(score);
+                    // A Portuguese product name starts with what the product is.
+                    head = head.max(score * [0.25, 0.1].get(i).unwrap_or(&0.0));
+                }
+                for id in &keys.other {
+                    best = best.max(0.7 * found.words.get(id).unwrap_or(&0.0));
+                }
+                covered += weight * best;
+                has_all &= best >= 0.5 || word == "kom";
+            }
+            if covered > 0.0 && covered >= 0.3 * total {
+                let long_name = keys.name.len().min(12) as f64 * 0.008;
+                // Stores list popular products first, so the position breaks ties.
+                let position = 0.05 * (product + 1) as f64 / count;
+                hits.push(Hit {
+                    product,
+                    score: covered / total + head - long_name - position,
+                    has_all,
+                });
+            }
+        }
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        hits
+    }
+}
+
 /// The words of the index that can stand for one word of the query, with a score up to 1.
 #[derive(Default)]
 struct Matches {
@@ -71,7 +129,6 @@ struct Matches {
     products: u32,
 }
 
-#[allow(dead_code)]
 impl Index {
     fn matches(&self, asked: &str) -> Matches {
         let mut found = Matches::default();
@@ -198,5 +255,73 @@ mod tests {
         );
         assert_eq!(index.matches("begramota").products, 1);
         assert_eq!(index.matches("sabonete").products, 0);
+    }
+
+    #[test]
+    fn puts_the_right_product_first() {
+        let products = [
+            (
+                "Café Torrado E Moído Tradicional Melitta 500g",
+                "Melitta Cafés",
+            ),
+            ("Chocolate Ao Leite Nestlé 90g", "Nestlé Chocolates"),
+            ("Leite Uht Elegê Integral 1l", "Elegê Leites"),
+            ("Shampoo Seda Ceramidas 325ml", "Seda Shampoos"),
+            (
+                "Refrigerante Coca Cola Original Pet 2,5 Litros",
+                "Coca Cola Refrigerantes",
+            ),
+            (
+                "Papel Higiênico Mili Folha Dupla Com 12 Rolos",
+                "Mili Papel Higiênico",
+            ),
+            ("Água Mineral Fonte Ilha Com Gás 500ml", "Fonte Ilha Águas"),
+            (
+                "Água Mineral Fonte Ilha Sem Gás Pet 500ml",
+                "Fonte Ilha Águas",
+            ),
+            ("Pão De Forma Seven Boys 450g", "Seven Boys Pães"),
+            (
+                "Queijo Mussarela Fatiado Santa Clara 150g",
+                "Santa Clara Queijos",
+            ),
+            ("Molho De Tomate Fugini 300g", "Fugini Molhos"),
+            ("Tomate Italiano Kg", "Flv Tomate"),
+            (
+                "Alimento Pedigree Para Cães Sabor Carne 900g",
+                "Pedigree Cães",
+            ),
+            ("Bergamota Ponkan Aprox. 1kg", "Flv Frutas"),
+        ];
+        let index = Index::new(products);
+        let cases = [
+            ("cafe melita", 1, true),
+            ("CAFÉ MELLITA 500 g", 1, true),
+            ("leite", 3, true),
+            ("leite integral 1 litro", 3, true),
+            ("leite integral 1000ml", 3, true),
+            ("xampu", 4, true),
+            ("champu ceda", 4, true),
+            ("cocacola 2,5l", 5, true),
+            ("refri coca", 5, true),
+            ("papel igienico", 6, true),
+            ("papel hijienico duplo", 6, true),
+            ("agua sem gas", 8, true),
+            ("agua com gas", 7, true),
+            ("pães", 9, true),
+            ("quejo musarela", 10, true),
+            ("tomates", 12, true),
+            ("begramota", 14, true),
+            ("carne para churrasco", 13, false),
+        ];
+        for (query, line, has_all) in cases {
+            let best = index
+                .search(query)
+                .first()
+                .map(|hit| (hit.product + 1, hit.has_all));
+            assert_eq!(best, Some((line, has_all)), "{query}");
+        }
+        assert_eq!(index.search("zzxxqq \\n"), []);
+        assert_eq!(index.search(""), []);
     }
 }
