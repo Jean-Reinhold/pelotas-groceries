@@ -23,7 +23,14 @@ pub fn published(store: StoreId) -> Delivery {
         StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida => Money(5000),
         _ => Money::ZERO,
     };
+    // The fast delivery of Stok Center costs this for up to 25 units. It shows other fees only after a sign-in.
+    let fee = if store == StoreId::StokCenter {
+        Money(1490)
+    } else {
+        Money::ZERO
+    };
     Delivery {
+        fee,
         minimum,
         ..Delivery::default()
     }

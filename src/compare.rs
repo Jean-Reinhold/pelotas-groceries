@@ -98,10 +98,13 @@ fn assume_fees(deliveries: &mut BTreeMap<StoreId, Delivery>) {
         return;
     };
     for store in StoreId::ALL {
-        deliveries.entry(store).or_insert_with(|| Delivery {
-            fee,
-            assumed: true,
-            ..delivery::published(store)
+        deliveries.entry(store).or_insert_with(|| {
+            let rule = delivery::published(store);
+            Delivery {
+                fee: fee.max(rule.fee),
+                assumed: true,
+                ..rule
+            }
         });
     }
 }
@@ -476,6 +479,8 @@ mod tests {
             (guess.fee, guess.minimum, guess.assumed),
             (Money(1099), Money(5000), true)
         );
+        // Stok Center publishes a higher fee for its fast delivery.
+        assert_eq!(fees[&StoreId::StokCenter].fee, Money(1490));
     }
 
     #[test]
