@@ -97,6 +97,17 @@ impl Content {
     }
 }
 
+impl std::fmt::Display for Content {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{} {}",
+            self.amount().to_string().replace('.', ","),
+            self.unit.symbol()
+        )
+    }
+}
+
 fn pattern(text: &str) -> Regex {
     Regex::new(text).expect("the pattern is valid")
 }

@@ -313,9 +313,17 @@ fn find(
         }
         println!("# {term}");
         let mut rows = vec![
-            ["STORE:SKU", "PRICE", "CLUB", "COMPARE", "MATCH", "NAME"]
-                .map(String::from)
-                .to_vec(),
+            [
+                "STORE:SKU",
+                "PRICE",
+                "CLUB",
+                "SIZE",
+                "COMPARE",
+                "MATCH",
+                "NAME",
+            ]
+            .map(String::from)
+            .to_vec(),
         ];
         let money = |price: Option<Money>| price.map_or("-".into(), |p| p.to_string());
         for candidate in found.values().flatten() {
@@ -333,8 +341,9 @@ fn find(
             };
             rows.push(vec![
                 format!("{}:{}", p.store.slug(), p.sku),
-                money(p.price),
-                money(p.club_price),
+                money(p.price.map(|price| p.cost(price, 1))),
+                money(p.club_price.map(|price| p.cost(price, 1))),
+                p.content.map_or("-".into(), |c| c.to_string()),
                 compare,
                 kind.into(),
                 p.name.clone(),
