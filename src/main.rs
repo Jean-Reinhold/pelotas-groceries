@@ -24,6 +24,7 @@ use groceries::{
         guanabara::{Guanabara, GuanabaraLive},
         nicolini::Nicolini,
         peruzzo::Peruzzo,
+        stok::{Stok, StokCatalog},
         treichel::Treichel,
     },
     table::table,
@@ -185,6 +186,9 @@ fn source(store: StoreId) -> Box<dyn CatalogSource> {
         }),
         StoreId::Nicolini => Box::new(Nicolini { http }),
         StoreId::Peruzzo => Box::new(Peruzzo { http }),
+        StoreId::StokCenter => Box::new(StokCatalog {
+            open: || open_browser(None),
+        }),
     }
 }
 
@@ -396,7 +400,7 @@ fn refresh_prices(db: &Db, wanted: &[StoreId]) -> Result<()> {
         ));
     }
     let (live, catalog): (Vec<StoreId>, Vec<StoreId>) =
-        stores.into_iter().partition(|store| store.is_live());
+        stores.into_iter().partition(|store| store.needs_browser());
     let mut results = Vec::new();
     thread::scope(|scope| {
         let jobs: Vec<_> = catalog
@@ -408,16 +412,22 @@ fn refresh_prices(db: &Db, wanted: &[StoreId]) -> Result<()> {
                 )
             })
             .collect();
-        // Both branches of Guanabara use the same tab, so they take turns.
+        // These stores use the same tab, so they take turns.
         if !live.is_empty() {
             match open_browser(None) {
                 Ok(mut browser) => {
-                    for &branch in &live {
-                        let mut source = GuanabaraLive {
-                            browser: &mut browser,
-                            branch,
+                    for &store in &live {
+                        let result = if store == StoreId::StokCenter {
+                            Stok::open(&mut browser)
+                                .and_then(|mut source| refresh::refresh(db, store, &mut source))
+                        } else {
+                            let mut source = GuanabaraLive {
+                                browser: &mut browser,
+                                branch: store,
+                            };
+                            refresh::refresh(db, store, &mut source)
                         };
-                        results.push((branch, refresh::refresh(db, branch, &mut source)));
+                        results.push((store, result));
                     }
                 }
                 Err(error) => results.push((live[0], Err(error))),
@@ -463,8 +473,8 @@ fn single_source(store: StoreId) -> Box<dyn SingleSource> {
         StoreId::Treichel => Box::new(Treichel { http }),
         StoreId::Nicolini => Box::new(Nicolini { http }),
         StoreId::Peruzzo => Box::new(Peruzzo { http }),
-        StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida => {
-            unreachable!("Guanabara needs the browser")
+        StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida | StoreId::StokCenter => {
+            unreachable!("this store needs the browser")
         }
     }
 }
@@ -1066,6 +1076,11 @@ fn fill_carts(db: &Db, wait: u64) -> Result<()> {
 }
 
 fn fill_cart(db: &Db, order: &Order, items: &[Item]) -> Result<String> {
+    if !order.store.can_fill() {
+        return Err(Error::input(
+            "the tool cannot fill this cart yet. Click the product names on the page, and add them on the website of the store",
+        ));
+    }
     let host = match order.store {
         StoreId::Treichel => "delivery.atacadotreichel.com.br",
         StoreId::Nicolini => "pelotas.supernicolini.com.br",

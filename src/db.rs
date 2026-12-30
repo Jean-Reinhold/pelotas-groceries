@@ -258,8 +258,9 @@ impl Db {
                 (product.price, product.list_price, product.club_price) = (None, None, None);
                 product.club_limit = None;
             }
-            // A newer version can read more sizes. Only Treichel also gives the size apart from the name.
-            if product.store != StoreId::Treichel && !product.by_weight {
+            // A newer version can read more sizes. These two stores also give the size apart from the name.
+            let has_size = matches!(product.store, StoreId::Treichel | StoreId::StokCenter);
+            if !has_size && !product.by_weight {
                 product.content = Content::from_name(&product.name);
             }
             products.push(product);

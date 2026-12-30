@@ -3,6 +3,7 @@
 pub mod guanabara;
 pub mod nicolini;
 pub mod peruzzo;
+pub mod stok;
 pub mod treichel;
 
 use crate::{error::Result, product::Product};

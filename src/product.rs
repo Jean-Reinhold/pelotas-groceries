@@ -12,15 +12,17 @@ pub enum StoreId {
     GuanabaraDAlmeida,
     Nicolini,
     Peruzzo,
+    StokCenter,
 }
 
 impl StoreId {
-    pub const ALL: [StoreId; 5] = [
+    pub const ALL: [StoreId; 6] = [
         StoreId::Treichel,
         StoreId::GuanabaraDomPedro,
         StoreId::GuanabaraDAlmeida,
         StoreId::Nicolini,
         StoreId::Peruzzo,
+        StoreId::StokCenter,
     ];
 
     /// The name in commands, file names and JSON.
@@ -31,6 +33,7 @@ impl StoreId {
             StoreId::GuanabaraDAlmeida => "guanabara-d-almeida",
             StoreId::Nicolini => "nicolini",
             StoreId::Peruzzo => "peruzzo",
+            StoreId::StokCenter => "stok-center",
         }
     }
 
@@ -40,6 +43,16 @@ impl StoreId {
             self,
             StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida
         )
+    }
+
+    /// Whether the tool can fill the cart. Stok Center has no cart without a sign-in.
+    pub fn can_fill(self) -> bool {
+        self != StoreId::StokCenter
+    }
+
+    /// The store answers only to a browser, so only one job at a time can read it.
+    pub fn needs_browser(self) -> bool {
+        self.is_live() || self == StoreId::StokCenter
     }
 
     /// The store shows prices only in a browser, one search at a time.
@@ -58,6 +71,7 @@ impl StoreId {
             StoreId::GuanabaraDAlmeida => "Guanabara D. Almeida",
             StoreId::Nicolini => "Nicolini",
             StoreId::Peruzzo => "Peruzzo",
+            StoreId::StokCenter => "Stok Center",
         }
     }
 }
