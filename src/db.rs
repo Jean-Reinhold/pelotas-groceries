@@ -283,4 +283,32 @@ mod tests {
         assert!(Db::open(&path).is_err());
         fs::remove_dir_all(folder).unwrap();
     }
+
+    #[test]
+    fn a_live_search_adds_the_price_and_keeps_the_barcode() {
+        let db = Db::in_memory().unwrap();
+        let store = StoreId::GuanabaraDomPedro;
+        db.save_catalog(
+            store,
+            &[Product {
+                price: None,
+                ..product(store, "1", "leite")
+            }],
+        )
+        .unwrap();
+        db.save_live(&mut [
+            Product {
+                ean: None,
+                ..product(store, "1", "LEITE")
+            },
+            product(store, "2", "NOVO"),
+        ])
+        .unwrap();
+        let milk = db.product(store, "1").unwrap().unwrap();
+        assert_eq!(
+            (milk.name.as_str(), milk.price, milk.ean.as_deref()),
+            ("LEITE", Some(Money(489)), Some("7891000325858"))
+        );
+        assert_eq!(db.catalog(store).unwrap().len(), 2);
+    }
 }
