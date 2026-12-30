@@ -2,6 +2,7 @@
 
 pub mod nicolini;
 pub mod peruzzo;
+pub mod treichel;
 
 use crate::{error::Result, product::Product};
 
