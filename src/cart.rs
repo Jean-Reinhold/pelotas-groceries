@@ -59,10 +59,19 @@ impl Db {
 
     pub fn set_quantity(&self, line: i64, quantity: u32) -> Result<()> {
         check_quantity(quantity)?;
-        let changed = self.lock().execute(
+        let mut db = self.lock();
+        let change = db.transaction()?;
+        // The choices keep their share, rounded up: 2 packs for 1 become 6 packs for 3.
+        change.execute(
+            "UPDATE choice SET packs = max(1, min(?3, (packs * ?1 + line.quantity - 1) / line.quantity))
+             FROM line WHERE line.id = ?2 AND choice.line = line.id",
+            params![quantity, line, MAX_QUANTITY],
+        )?;
+        let changed = change.execute(
             "UPDATE line SET quantity = ? WHERE id = ?",
             params![quantity, line],
         )?;
+        change.commit()?;
         found(line, changed)
     }
 
