@@ -2,9 +2,10 @@
 //!
 //! The product search of its API fails with HTTP 500, so the catalogue comes from the shop pages.
 
-#![allow(dead_code)] // The catalogue download comes in the next change.
-
+use super::{CatalogSource, Progress};
 use crate::{
+    error::{Error, Result},
+    http::Http,
     money::Money,
     product::{Product, StoreId, valid_ean},
 };
@@ -90,9 +91,36 @@ fn parse_card(card: ElementRef) -> Option<Product> {
     })
 }
 
+impl<H: Http> CatalogSource for Nicolini<H> {
+    fn catalog(&self, progress: Progress) -> Result<Vec<Product>> {
+        let mut products = Vec::new();
+        let (mut page, mut last_page) = (1, 1);
+        while page <= last_page {
+            let html = self
+                .http
+                .read(&format!("{HOST}/loja/page/{page}/?orderby=date"))?
+                .body;
+            let mut found = parse_page(&html);
+            if page == 1 && found.products.is_empty() {
+                return Err(Error::data(
+                    "the Nicolini shop page has no products that this tool can read",
+                ));
+            }
+            products.append(&mut found.products);
+            last_page = last_page.max(found.last_page);
+            if page % 25 == 0 {
+                progress(&format!("page {page} of {last_page}"));
+            }
+            page += 1;
+        }
+        Ok(products)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::{Request, Response};
 
     const SHOP: &str = r#"
     <div class="product-small col has-hover product type-product post-1001964 status-publish first instock sale">
@@ -141,6 +169,29 @@ mod tests {
         assert_eq!(
             (banana.ean.as_deref(), banana.club_price, banana.list_price),
             (None, None, None)
+        );
+    }
+
+    #[test]
+    fn reads_every_page_of_the_shop() {
+        struct Shop;
+        impl Http for Shop {
+            fn send(&self, request: &Request) -> Result<Response> {
+                let page: u32 = request.url.split('/').nth(5).unwrap().parse().unwrap();
+                let body = SHOP
+                    .replace("post-2538", &format!("post-{page}"))
+                    .replace("381", "3");
+                Ok(Response {
+                    status: 200,
+                    headers: vec![],
+                    body,
+                })
+            }
+        }
+        let products = Nicolini { http: Shop }.catalog(&|_| ()).unwrap();
+        assert_eq!(
+            products.iter().map(|p| p.sku.as_str()).collect::<Vec<_>>(),
+            ["1001964", "1", "1001964", "2", "1001964", "3"]
         );
     }
 }
