@@ -309,7 +309,7 @@ mod tests {
         let lines = vec![line(
             1,
             [
-                choice(StoreId::Amazon, 100, None, 1, None),
+                choice(StoreId::Peruzzo, 100, None, 1, None),
                 choice(StoreId::Nicolini, 5000, None, 1, None),
             ],
         )];
@@ -320,7 +320,7 @@ mod tests {
         );
         let stores = |plans: &[Plan]| plans.iter().map(|p| p.orders[0].store).collect::<Vec<_>>();
         assert_eq!(stores(&result.plans), [StoreId::Nicolini]);
-        assert_eq!(stores(&result.incomplete), [StoreId::Amazon]);
+        assert_eq!(stores(&result.incomplete), [StoreId::Peruzzo]);
         assert_eq!(result.incomplete[0].orders[0].delivery, None);
     }
 

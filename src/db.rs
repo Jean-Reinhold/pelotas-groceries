@@ -13,7 +13,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-/// The database forgets the live prices of Guanabara and Amazon after this time.
+/// The database forgets the live prices of Guanabara after this time.
 const LIVE_PRICE: Duration = Duration::from_secs(24 * 3600);
 
 pub struct Db {
@@ -21,7 +21,7 @@ pub struct Db {
 }
 
 /// Each entry brings the database one version further. Never change an entry, only add new ones.
-const VERSIONS: [&str; 6] = [
+const VERSIONS: [&str; 7] = [
     "
     CREATE TABLE product (
         store TEXT NOT NULL,
@@ -60,6 +60,14 @@ const VERSIONS: [&str; 6] = [
     "
     CREATE TABLE approval (id INTEGER PRIMARY KEY CHECK (id = 1), orders TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE fill (store TEXT PRIMARY KEY, state TEXT NOT NULL, message TEXT NOT NULL) WITHOUT ROWID;
+",
+    // Amazon is no longer a store.
+    "
+    DELETE FROM product WHERE store = 'amazon';
+    DELETE FROM choice WHERE store = 'amazon';
+    DELETE FROM delivery WHERE store = 'amazon';
+    DELETE FROM approval;
+    DELETE FROM fill;
 ",
 ];
 
@@ -351,12 +359,12 @@ mod tests {
     fn old_live_prices_disappear_and_the_name_stays() {
         let db = Db::in_memory().unwrap();
         db.save_live(&mut [
-            product(StoreId::Amazon, "B1", "CAFE"),
+            product(StoreId::GuanabaraDomPedro, "B1", "CAFE"),
             product(StoreId::Nicolini, "1", "CAFE"),
         ])
         .unwrap();
         let price = |store: StoreId, sku: &str| db.product(store, sku).unwrap().unwrap().price;
-        assert_eq!(price(StoreId::Amazon, "B1"), Some(Money(489)));
+        assert_eq!(price(StoreId::GuanabaraDomPedro, "B1"), Some(Money(489)));
         let old = now() - LIVE_PRICE.as_secs() as i64 - 60;
         db.lock()
             .execute(
@@ -364,7 +372,7 @@ mod tests {
                 [old],
             )
             .unwrap();
-        assert_eq!(price(StoreId::Amazon, "B1"), None);
+        assert_eq!(price(StoreId::GuanabaraDomPedro, "B1"), None);
         assert_eq!(price(StoreId::Nicolini, "1"), Some(Money(489)));
     }
 }

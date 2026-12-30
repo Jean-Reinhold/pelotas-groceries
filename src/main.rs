@@ -17,7 +17,6 @@ use mercados::{
     specs,
     store::{
         CatalogSource, LiveSource,
-        amazon::Amazon,
         guanabara::{Guanabara, GuanabaraLive},
         nicolini::Nicolini,
         peruzzo::Peruzzo,
@@ -144,18 +143,9 @@ enum Command {
     Serve,
 }
 
-/// The stores whose catalogue the tool can download.
-const WITH_CATALOG: [StoreId; 5] = [
-    StoreId::Treichel,
-    StoreId::GuanabaraDomPedro,
-    StoreId::GuanabaraDAlmeida,
-    StoreId::Nicolini,
-    StoreId::Peruzzo,
-];
-
-fn source(store: StoreId) -> Result<Box<dyn CatalogSource>> {
+fn source(store: StoreId) -> Box<dyn CatalogSource> {
     let http = Client::new(Duration::from_millis(750));
-    Ok(match store {
+    match store {
         StoreId::Treichel => Box::new(Treichel { http }),
         StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida => Box::new(Guanabara {
             http,
@@ -163,12 +153,7 @@ fn source(store: StoreId) -> Result<Box<dyn CatalogSource>> {
         }),
         StoreId::Nicolini => Box::new(Nicolini { http }),
         StoreId::Peruzzo => Box::new(Peruzzo { http }),
-        StoreId::Amazon => {
-            return Err(Error::input(
-                "Amazon is too large for a catalogue. The tool looks up its products live",
-            ));
-        }
-    })
+    }
 }
 
 /// The folder for the database and the Chrome profile. Carts live here, so it is not the cache folder.
@@ -183,7 +168,7 @@ fn data_folder() -> Result<PathBuf> {
 fn sync(db: &Db, stores: Vec<StoreId>) -> Result<()> {
     let stores = if stores.is_empty() {
         let mut old = Vec::new();
-        for store in WITH_CATALOG {
+        for store in StoreId::ALL {
             if db.catalog_age(store)?.is_none_or(|age| age > FRESH) {
                 old.push(store);
             }
@@ -192,10 +177,10 @@ fn sync(db: &Db, stores: Vec<StoreId>) -> Result<()> {
     } else {
         stores
     };
-    let sources = stores
+    let sources: Vec<_> = stores
         .iter()
-        .map(|store| Ok((*store, source(*store)?)))
-        .collect::<Result<Vec<_>>>()?;
+        .map(|store| (*store, source(*store)))
+        .collect();
     let failed = thread::scope(|scope| {
         let jobs: Vec<_> = sources
             .iter()
@@ -264,17 +249,11 @@ fn read_live(db: &Db, terms: &[String], stores: &[StoreId]) -> Result<Vec<Produc
     let mut browser = Browser::open(&data_folder()?.join("chrome"))?;
     for &store in stores {
         for term in terms {
-            let result = match store {
-                StoreId::Amazon => Amazon {
-                    browser: &mut browser,
-                }
-                .search(term),
-                _ => GuanabaraLive {
-                    browser: &mut browser,
-                    branch: store,
-                }
-                .search(term),
-            };
+            let result = GuanabaraLive {
+                browser: &mut browser,
+                branch: store,
+            }
+            .search(term);
             match result {
                 Ok(mut products) => {
                     db.save_live(&mut products)?;
@@ -443,7 +422,6 @@ fn choose(db: &Db, id: i64, choices: &[String], accept: Option<&str>) -> Result<
             parsed.push((store, None, 1));
             continue;
         }
-        // The SKUs of Amazon contain an uppercase X, so only a lowercase x starts the packs.
         let (sku, packs) = match sku.rsplit_once('x') {
             Some((sku, packs)) => (sku, packs.parse().map_err(|_| wrong())?),
             None => (sku, line.quantity),
@@ -460,20 +438,6 @@ fn choose(db: &Db, id: i64, choices: &[String], accept: Option<&str>) -> Result<
         }
         parsed.push((store, Some(product), packs));
     }
-    let mut browser = None;
-    for (store, product, _) in &mut parsed {
-        if let (StoreId::Amazon, Some(product)) = (*store, product) {
-            let browser = match &mut browser {
-                Some(browser) => browser,
-                None => browser.insert(Browser::open(&data_folder()?.join("chrome"))?),
-            };
-            Amazon { browser }.check(product).map_err(|e| {
-                Error::input(format!("nothing changed. Amazon {}: {e}", product.sku))
-            })?;
-            db.save_live(std::slice::from_mut(product))?;
-        }
-    }
-    drop(browser);
     let mut refused = Vec::new();
     for (store, product, packs) in &parsed {
         if let Some(product) = product {

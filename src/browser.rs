@@ -44,7 +44,11 @@ fn find_chrome() -> Result<PathBuf> {
     std::env::var_os("MERCADOS_CHROME")
         .map(PathBuf::from)
         .or_else(|| NAMES.iter().map(PathBuf::from).find(|path| path.exists()))
-        .ok_or_else(|| Error::input("Guanabara and Amazon need Google Chrome. Install it, or set MERCADOS_CHROME to its path"))
+        .ok_or_else(|| {
+            Error::input(
+                "Guanabara needs Google Chrome. Install it, or set MERCADOS_CHROME to its path",
+            )
+        })
 }
 
 /// Asks Chrome for the address of a new tab. The profile folder has the port of the window that uses it.

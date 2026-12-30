@@ -12,17 +12,15 @@ pub enum StoreId {
     GuanabaraDAlmeida,
     Nicolini,
     Peruzzo,
-    Amazon,
 }
 
 impl StoreId {
-    pub const ALL: [StoreId; 6] = [
+    pub const ALL: [StoreId; 5] = [
         StoreId::Treichel,
         StoreId::GuanabaraDomPedro,
         StoreId::GuanabaraDAlmeida,
         StoreId::Nicolini,
         StoreId::Peruzzo,
-        StoreId::Amazon,
     ];
 
     /// The name in commands, file names and JSON.
@@ -33,7 +31,6 @@ impl StoreId {
             StoreId::GuanabaraDAlmeida => "guanabara-d-almeida",
             StoreId::Nicolini => "nicolini",
             StoreId::Peruzzo => "peruzzo",
-            StoreId::Amazon => "amazon",
         }
     }
 
@@ -41,7 +38,7 @@ impl StoreId {
     pub fn is_live(self) -> bool {
         matches!(
             self,
-            StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida | StoreId::Amazon
+            StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida
         )
     }
 
@@ -53,7 +50,6 @@ impl StoreId {
             StoreId::GuanabaraDAlmeida => "Guanabara D. Almeida",
             StoreId::Nicolini => "Nicolini",
             StoreId::Peruzzo => "Peruzzo",
-            StoreId::Amazon => "Amazon",
         }
     }
 }
