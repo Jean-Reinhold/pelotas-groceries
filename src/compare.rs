@@ -171,6 +171,11 @@ impl Comparison {
                     proven: plan.proven,
                 }
             })
+            .filter(|plan: &Plan| {
+                // Both branches of Guanabara share one cart in the browser.
+                let has = |store| plan.orders.iter().any(|order| order.store == store);
+                !(has(StoreId::GuanabaraDomPedro) && has(StoreId::GuanabaraDAlmeida))
+            })
             .partition(|plan: &Plan| plan.delivery_known);
         Comparison {
             lines,
@@ -402,5 +407,18 @@ mod tests {
         );
         let result = Comparison::new(vec![picked], fees(), BTreeSet::new());
         assert_eq!(result.plans[0].orders[0].store, Treichel);
+    }
+
+    #[test]
+    fn never_splits_an_order_between_the_branches_of_guanabara() {
+        use StoreId::{GuanabaraDAlmeida, GuanabaraDomPedro, Nicolini};
+        let stores = [GuanabaraDomPedro, GuanabaraDAlmeida, Nicolini];
+        let lines = (1..=3)
+            .map(|id| line(id, stores.map(|s| choice(s, 9000, None, 1, None))))
+            .collect();
+        let result = Comparison::new(lines, stores.map(|s| (s, fee(0))).into(), BTreeSet::new());
+        let both = |p: &Plan| p.orders.iter().filter(|o| o.store != Nicolini).count() == 2;
+        assert_eq!(result.plans.len(), 5);
+        assert!(!result.plans.iter().any(both));
     }
 }
