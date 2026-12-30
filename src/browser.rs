@@ -22,6 +22,7 @@ pub struct Browser {
     /// The page load that the last `go` started. Answers of an older page do not count.
     page: String,
     process: Option<Child>,
+    keep_tab: bool,
 }
 
 fn failed(what: &str, reason: impl ToString) -> Error {
@@ -51,8 +52,9 @@ fn find_chrome() -> Result<PathBuf> {
         })
 }
 
-/// Asks Chrome for the address of a new tab. The profile folder has the port of the window that uses it.
-fn new_tab(profile: &Path) -> Option<String> {
+/// Finds an open tab, or asks Chrome for a new one. Returns the address to control it.
+/// The profile folder has the port of the window that uses it.
+fn find_tab(profile: &Path, host: Option<&str>) -> Option<String> {
     let port: u16 = fs::read_to_string(profile.join("DevToolsActivePort"))
         .ok()?
         .lines()
@@ -63,22 +65,49 @@ fn new_tab(profile: &Path) -> Option<String> {
         .timeout_global(Some(Duration::from_secs(3)))
         .build()
         .into();
-    let body = agent
+    let text = agent
+        .get(format!("http://127.0.0.1:{port}/json"))
+        .call()
+        .ok()?
+        .body_mut()
+        .read_to_string()
+        .ok()?;
+    let tabs: Vec<Value> = serde_json::from_str(&text).ok()?;
+    let usable = |tab: &&Value| {
+        let url = tab["url"].as_str().unwrap_or_default();
+        tab["type"] == "page"
+            && (url == "about:blank"
+                || host.is_some_and(|host| url.split('/').nth(2) == Some(host)))
+    };
+    if let Some(address) = tabs
+        .iter()
+        .filter(usable)
+        .max_by_key(|tab| tab["url"] != "about:blank")
+        .and_then(|tab| tab["webSocketDebuggerUrl"].as_str())
+    {
+        return Some(address.to_string());
+    }
+    let new = agent
         .put(format!("http://127.0.0.1:{port}/json/new?about:blank"))
         .send_empty()
         .ok()?
         .body_mut()
         .read_to_string()
         .ok()?;
-    let tab: Value = serde_json::from_str(&body).ok()?;
+    let tab: Value = serde_json::from_str(&new).ok()?;
     Some(tab["webSocketDebuggerUrl"].as_str()?.to_string())
 }
 
 impl Browser {
     /// Opens a tab in the window of this profile. Starts Chrome when the window is not open.
     pub fn open(profile: &Path) -> Result<Browser> {
+        Browser::open_for(profile, None)
+    }
+
+    /// The same, but goes on in a tab that already shows this store.
+    pub fn open_for(profile: &Path, host: Option<&str>) -> Result<Browser> {
         fs::create_dir_all(profile)?;
-        let (address, process) = match new_tab(profile) {
+        let (address, process) = match find_tab(profile, host) {
             Some(address) => (address, None),
             None => {
                 let _ = fs::remove_file(profile.join("DevToolsActivePort"));
@@ -97,7 +126,7 @@ impl Browser {
                     .map_err(|e| failed("cannot start", e))?;
                 let deadline = Instant::now() + Duration::from_secs(20);
                 loop {
-                    if let Some(address) = new_tab(profile) {
+                    if let Some(address) = find_tab(profile, host) {
                         break (address, Some(process));
                     }
                     if Instant::now() > deadline {
@@ -116,6 +145,7 @@ impl Browser {
             events: VecDeque::new(),
             page: String::new(),
             process,
+            keep_tab: false,
         };
         browser.call("Page.enable", json!({}))?;
         browser.call("Network.enable", json!({}))?;
@@ -283,13 +313,17 @@ impl Browser {
     /// Leaves the window open for the user.
     pub fn leave_open(mut self) {
         self.process = None;
+        self.keep_tab = true;
     }
 }
 
 impl Drop for Browser {
-    /// Closes the window that this tool started. Keeps a window that was open before.
+    /// Closes the window that this tool started. In a window that was open before, closes only the tab.
     fn drop(&mut self) {
         let Some(mut process) = self.process.take() else {
+            if !self.keep_tab {
+                let _ = self.call("Page.close", json!({}));
+            }
             return;
         };
         // A clean exit lets Chrome save the cart and the cookies.
@@ -338,7 +372,10 @@ mod tests {
             None
         );
         drop(browser);
-        assert!(new_tab(&profile).is_none(), "the window is still open");
+        assert!(
+            find_tab(&profile, None).is_none(),
+            "the window is still open"
+        );
         fs::remove_dir_all(profile).unwrap();
     }
 }
