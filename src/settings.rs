@@ -175,4 +175,29 @@ mod tests {
         db.set_neighbourhood("Centro").unwrap();
         assert!(db.deliveries().unwrap().is_empty());
     }
+
+    #[test]
+    fn keeps_valid_arrival_times_for_the_current_address() {
+        let db = Db::in_memory().unwrap();
+        for wrong in [
+            "tomorrow",
+            "2026-12-31",
+            "2026-12-31 12:00",
+            "2026-12-31T12:0x",
+        ] {
+            assert!(db.set_arrival(StoreId::Peruzzo, wrong).is_err(), "{wrong}");
+        }
+        db.set_arrival(StoreId::Peruzzo, "2026-12-31T12:00")
+            .unwrap();
+        assert_eq!(
+            db.arrivals().unwrap()[&StoreId::Peruzzo],
+            "2026-12-31T12:00"
+        );
+        db.set_arrival(StoreId::Peruzzo, "").unwrap();
+        assert!(db.arrivals().unwrap().is_empty());
+        db.set_arrival(StoreId::Peruzzo, "2026-12-31T12:00")
+            .unwrap();
+        db.set_cep("96010-300").unwrap();
+        assert!(db.arrivals().unwrap().is_empty());
+    }
 }
