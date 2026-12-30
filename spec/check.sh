@@ -5,25 +5,25 @@ set -uo pipefail
 
 spec=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/Cart.tla
 : "${TLA2TOOLS:?Set TLA2TOOLS to the path of tla2tools.jar}"
-work=$(mktemp -d "${TMPDIR:-/tmp}/treichel-tlc.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/groceries-tlc.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 failures=0
 
-run() { # NAME EXPECTED SKUS COMMANDS MAX_QTY WEB_MOVES USE_LOCK RAISE_BY_SKU CHECK_ALL
+run() { # NAME EXPECTED PRODUCTS RUNS MAX_QTY WEB_MOVES USE_LOCK RAISE_BY_SKU CHECK_ALL
   local dir="$work/$1" actual
   mkdir "$dir"
   cat >"$dir/Cart.cfg" <<EOF
 SPECIFICATION Spec
 CONSTANTS
-  Skus = $3
-  Commands = $4
+  Products = $3
+  Runs = $4
   MaxQty = $5
   Limit <- SameLimit
   WebMoves = $6
   UseLock = $7
   RaiseBySku = $8
   CheckAll = $9
-INVARIANTS AddsAreSafe NoSilentHarm AloneIsSafe AddsAddUp
+INVARIANTS RaisesAreSafe NoSilentHarm AloneIsSafe
 $(if [[ $2 == pass ]]; then echo 'PROPERTY AllFinish'; fi)
 EOF
   java -XX:+UseParallelGC -cp "$TLA2TOOLS" tlc2.TLC -noGenerateSpecTE -workers auto -metadir "$dir/states" \
@@ -42,12 +42,10 @@ EOF
   fi
 }
 
-run design-parallel        pass         '{"a","b"}'     '{"p","q"}' 2 1 TRUE  TRUE  TRUE
-run design-website         pass         '{"a","b","c"}' '{"p"}'     2 1 TRUE  TRUE  TRUE
-run no-lock                AddsAddUp    '{"a","b"}'     '{"p","q"}' 2 0 FALSE TRUE  TRUE
-run raise-by-line          AddsAreSafe  '{"a","b","c"}' '{"p"}'     2 1 TRUE  FALSE TRUE
-run check-own-sku-only     NoSilentHarm '{"a","b","c"}' '{"p"}'     2 1 TRUE  TRUE  FALSE
-# Known limit: in the time of one request, the user removes the same product and adds another one.
-run website-swaps-products NoSilentHarm '{"a","b","c"}' '{"p"}'     2 2 TRUE  TRUE  TRUE
+run design-two-runs        pass          '{"a","b"}'     '{"p","q"}' 2 1 TRUE  TRUE  TRUE
+run design-website         pass          '{"a","b","c"}' '{"p"}'     2 2 TRUE  TRUE  TRUE
+run no-lock                NoSilentHarm  '{"a","b"}'     '{"p","q"}' 2 1 FALSE TRUE  TRUE
+run raise-by-line          RaisesAreSafe '{"a","b","c"}' '{"p"}'     2 1 TRUE  FALSE TRUE
+run check-own-product-only NoSilentHarm  '{"a","b","c"}' '{"p"}'     2 2 TRUE  TRUE  FALSE
 
 exit "$((failures > 0))"

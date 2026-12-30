@@ -1,41 +1,40 @@
 -------------------------------- MODULE Cart --------------------------------
-(* The cart commands of lib/treichel.sh, with several commands running at once,
-   the user changing the same cart on the website, and responses that get lost.
-   The store has no conditional write, so the cart can change between read and write. *)
+(* Filling a cart of Treichel, while another run fills it too and the user changes it on the website.
+   The store has no conditional write, so the cart can change between read, write and check.
+   A run writes once and never repeats a write. When the answer gets lost, it reports a failure. *)
 EXTENDS Store, FiniteSets
 
 CONSTANTS
-  Skus, Commands, MaxQty,
-  WebMoves,   \* website changes that fit between the read and the end of one command
-  UseLock     \* commands wait for each other
+  Products, Runs, MaxQty,
+  WebMoves,  \* website changes that fit between the read and the end of one run
+  UseLock    \* a second run waits until the first one ends
 
 VARIABLES
-  cart,    \* sequence of [sku, qty], in the order of the website
-  start,   \* the cart at the beginning, forgotten after a website change
-  op,      \* what each command has to do
+  cart,
+  op,      \* the product and the quantity that each run has to set
   pc, result,
-  seen,    \* the cart that each command read, forgotten when it ends
+  seen,    \* the cart that each run read, forgotten when it ends
   lock,
   moves,   \* website changes since the last read
   webUsed, \* the website changed the cart at some time
-  harm     \* commands that changed a SKU that they were not asked to change
+  harm     \* changes of a product that the run was not asked to change
 
 SameLimit(s) == MaxQty
 
-vars == <<cart, start, op, pc, seen, result, lock, moves, webUsed, harm>>
 Free == "free"
+vars == <<cart, op, pc, seen, result, lock, moves, webUsed, harm>>
 
-Line == [sku : Skus, qty : 1..MaxQty]
-Carts == {c \in UNION {[1..n -> Line] : n \in 0..Cardinality(Skus)} :
+Line == [sku : Products, qty : 1..MaxQty]
+Carts == {c \in UNION {[1..n -> Line] : n \in 0..Cardinality(Products)} :
             \A i, j \in DOMAIN c : i # j => c[i].sku # c[j].sku}
-Ops == [kind : {"add"}, sku : Skus, n : 1..MaxQty] \cup [kind : {"set"}, sku : Skus, n : 0..MaxQty]
+Ops == [sku : Products, n : 1..MaxQty]
 
 Init ==
-  /\ cart \in Carts /\ start = cart
-  /\ op \in [Commands -> Ops]
-  /\ pc = [p \in Commands |-> "begin"]
-  /\ seen = [p \in Commands |-> <<>>]
-  /\ result = [p \in Commands |-> "none"]
+  /\ cart \in Carts
+  /\ op \in [Runs -> Ops]
+  /\ pc = [p \in Runs |-> "begin"]
+  /\ seen = [p \in Runs |-> <<>>]
+  /\ result = [p \in Runs |-> "none"]
   /\ lock = Free /\ moves = 0 /\ webUsed = FALSE /\ harm = {}
 
 Read(p) ==
@@ -45,73 +44,61 @@ Read(p) ==
   /\ seen' = [seen EXCEPT ![p] = cart]
   /\ pc' = [pc EXCEPT ![p] = "write"]
   /\ moves' = 0
-  /\ UNCHANGED <<cart, start, op, result, webUsed, harm>>
-
-Finish(p, response) ==
-  /\ result' = [result EXCEPT ![p] = IF Succeeds(op[p], seen[p], response) THEN "ok" ELSE "failed"]
-  /\ pc' = [pc EXCEPT ![p] = "done"]
-  /\ seen' = [seen EXCEPT ![p] = <<>>]
-  /\ lock' = IF UseLock THEN Free ELSE lock
+  /\ UNCHANGED <<cart, op, result, webUsed, harm>>
 
 Change(p, new) ==
   /\ cart' = new
-  /\ harm' = IF \E s \in Skus \ {op[p].sku} : Qty(new, s) # Qty(cart, s) THEN harm \cup {p} ELSE harm
+  /\ harm' = IF \E s \in Products \ {op[p].sku} : Qty(new, s) # Qty(cart, s)
+             THEN harm \cup {[run |-> p, raised |-> Raises(op[p], seen[p])]} ELSE harm
 
 Write(p) ==
   /\ pc[p] = "write"
   /\ Change(p, Written(op[p], seen[p], cart))
-  /\ Finish(p, Written(op[p], seen[p], cart))
-  /\ UNCHANGED <<start, op, moves, webUsed>>
+  /\ pc' = [pc EXCEPT ![p] = "check"]
+  /\ UNCHANGED <<op, seen, result, lock, moves, webUsed>>
 
-\* The store can process a request whose response never arrives.
+End(p, verdict) ==
+  /\ result' = [result EXCEPT ![p] = verdict]
+  /\ pc' = [pc EXCEPT ![p] = "done"]
+  /\ seen' = [seen EXCEPT ![p] = <<>>]
+  /\ lock' = IF UseLock THEN Free ELSE lock
+
+\* The store can process a request whose answer never arrives.
 WriteLost(p) ==
   /\ pc[p] = "write"
   /\ Change(p, Written(op[p], seen[p], cart)) \/ Change(p, cart)
-  /\ pc' = [pc EXCEPT ![p] = "reread"]
-  /\ UNCHANGED <<start, op, seen, result, lock, moves, webUsed>>
+  /\ End(p, "failed")
+  /\ UNCHANGED <<op, moves, webUsed>>
 
-\* The command reads the cart again. It does not send the change again.
-Reread(p) ==
-  /\ pc[p] = "reread"
-  /\ Finish(p, cart)
-  /\ UNCHANGED <<cart, start, op, moves, webUsed, harm>>
+Check(p) ==
+  /\ pc[p] = "check"
+  /\ End(p, IF Succeeds(op[p], seen[p], cart) THEN "ok" ELSE "failed")
+  /\ UNCHANGED <<cart, op, moves, webUsed, harm>>
 
 Website ==
   /\ moves < WebMoves
-  /\ \E p \in Commands : pc[p] # "done"
+  /\ \E p \in Runs : pc[p] # "done"
   /\ \/ \E i \in DOMAIN cart, q \in 0..MaxQty : cart' = Update(cart, i, q)
-     \/ \E s \in Skus, q \in 1..MaxQty : ~Has(cart, s) /\ cart' = Post(cart, s, q)
+     \/ \E s \in Products, q \in 1..MaxQty : ~Has(cart, s) /\ cart' = Post(cart, s, q)
   /\ cart' # cart
-  /\ moves' = moves + 1 /\ webUsed' = TRUE /\ start' = <<>>
+  /\ moves' = moves + 1 /\ webUsed' = TRUE
   /\ UNCHANGED <<op, pc, seen, result, lock, harm>>
 
-Finished == (\A p \in Commands : pc[p] = "done") /\ UNCHANGED vars
+Finished == (\A p \in Runs : pc[p] = "done") /\ UNCHANGED vars
 
-Next == Finished \/ Website \/ \E p \in Commands : Read(p) \/ Write(p) \/ WriteLost(p) \/ Reread(p)
-Spec == Init /\ [][Next]_vars /\ WF_vars(\E p \in Commands : Read(p) \/ Write(p) \/ Reread(p))
+Next == Finished \/ Website \/ \E p \in Runs : Read(p) \/ Write(p) \/ WriteLost(p) \/ Check(p)
+Spec == Init /\ [][Next]_vars /\ WF_vars(\E p \in Runs : Read(p) \/ Write(p) \/ Check(p))
 
 -----------------------------------------------------------------------------
-\* A command that only adds never changes another product.
-AddsAreSafe == \A p \in harm : op[p].kind = "set"
+\* Adding to the cart never changes another product.
+RaisesAreSafe == \A h \in harm : ~h.raised
 
-\* A command that changed another product never reports success.
-NoSilentHarm == \A p \in harm : result[p] # "ok"
+\* A run that changed another product never reports success.
+NoSilentHarm == \A h \in harm : result[h.run] # "ok"
 
-\* Without website changes, no command changes another product.
+\* Without website changes, no run changes another product.
 AloneIsSafe == ~webUsed => harm = {}
 
-RECURSIVE Added(_, _)
-Added(ps, s) ==
-  IF ps = {} THEN 0
-  ELSE LET p == CHOOSE x \in ps : TRUE
-       IN (IF op[p].sku = s THEN op[p].n ELSE 0) + Added(ps \ {p}, s)
-
-\* Parallel adds that report success all count, once each.
-AddsAddUp ==
-  (/\ ~webUsed
-   /\ \A p \in Commands : result[p] = "ok" /\ op[p].kind = "add")
-  => \A s \in Skus : Qty(cart, s) = Qty(start, s) + Added(Commands, s)
-
-\* Every command ends. No command waits for a lock forever.
-AllFinish == <>(\A p \in Commands : pc[p] = "done")
+\* Every run ends.
+AllFinish == <>(\A p \in Runs : pc[p] = "done")
 =============================================================================
