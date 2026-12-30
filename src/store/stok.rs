@@ -89,8 +89,7 @@ impl Item {
             .and_then(|offer| offer.quantidade_maxima)
             .filter(|limit| *limit < 10_000);
         let is_club = offer.is_some_and(|offer| offer.nome.to_lowercase().contains("clube"));
-        // A lower price with a small limit is not the price of a large order, so it stays out.
-        let sale = lower.filter(|_| !is_club && limit.is_none_or(|limit| limit >= 100));
+        let sale = lower.filter(|_| !is_club);
         let club = lower.filter(|_| is_club);
         let url = format!("{HOST}/produto/{}/{}", self.produto_id, self.link);
         let base = Product::new(
@@ -99,6 +98,11 @@ impl Item {
             self.descricao,
             url,
         );
+        let stock = self
+            .quantidade_maxima
+            .and_then(|max| max.parse::<f64>().ok())
+            .filter(|max| *max < 1000.0)
+            .map(|max| max as u32);
         let weight = self
             .quantidade_unidade_diferente
             .filter(|weight| *weight > 0.0);
@@ -109,16 +113,12 @@ impl Item {
             price: Some(sale.unwrap_or(normal)),
             list_price: sale.map(|_| normal),
             club_price: club,
-            club_limit: limit.filter(|_| club.is_some()),
             content: weight
                 .filter(|_| by_kilogram)
                 .map(|weight| Content::new(weight, Unit::Kilogram))
                 .or(base.content),
-            max_quantity: self
-                .quantidade_maxima
-                .and_then(|max| max.parse::<f64>().ok())
-                .filter(|max| *max < 1000.0)
-                .map(|max| max as u32),
+            // The cart refuses more units than the offer allows. It does not sell the rest at the normal price.
+            max_quantity: stock.into_iter().chain(limit).min(),
             image: self.imagem.map(|image| format!("{IMAGES}/{image}")),
             ..base
         })
@@ -249,33 +249,33 @@ mod tests {
                 p.price.unwrap().0,
                 p.list_price.map(|p| p.0),
                 p.club_price.map(|p| p.0),
-                p.club_limit,
+                p.max_quantity,
             )
         };
-        assert_eq!(prices("null"), (1559, None, None, None));
+        assert_eq!(prices("null"), (1559, None, None, Some(385)));
         assert_eq!(
             prices(&offer("Clube", 1, 1, 10000)),
-            (1459, None, Some(1299), None)
+            (1459, None, Some(1299), Some(385))
         );
+        // The offer allows fewer units than the store has.
         assert_eq!(
             prices(&offer("Clube Tradicional", 1, 1, 20)),
             (1459, None, Some(1299), Some(20))
         );
         assert_eq!(
             prices(&offer("Oferta", 1, 1, 10000)),
-            (1299, Some(1459), None, None)
+            (1299, Some(1459), None, Some(385))
         );
         assert_eq!(
             prices(&offer("Desconto 2 Un", 7, 1, 100)),
-            (1299, Some(1459), None, None)
+            (1299, Some(1459), None, Some(100))
         );
-        // From 3 units, as a set of products, or for a few units only.
+        // From 3 units, or as a set of products.
         for other in [
             offer("Mais por menos", 1, 3, 10000),
             offer("CLIQUE P/ COMBO", 4, 1, 1),
-            offer("Oferta", 1, 1, 2),
         ] {
-            assert_eq!(prices(&other), (1459, None, None, None), "{other}");
+            assert_eq!(prices(&other), (1459, None, None, Some(385)), "{other}");
         }
     }
 
