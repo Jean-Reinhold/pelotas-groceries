@@ -13,6 +13,7 @@ use groceries::{
     money::Money,
     optimize::Delivery,
     product::{Product, StoreId},
+    setup,
     site::Site,
     specs,
     store::{
@@ -28,7 +29,7 @@ use std::{
     collections::BTreeMap,
     env,
     fs::{self, File},
-    io::{Read, Write},
+    io::{self, IsTerminal, Read, Write},
     net::TcpStream,
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::PathBuf,
@@ -145,6 +146,12 @@ enum Command {
     Close,
     #[command(hide = true)]
     Serve,
+    /// Set your delivery area and sign in to the stores. Run it in your own terminal
+    Setup {
+        /// Only show which stores you are signed in to
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 fn source(store: StoreId) -> Box<dyn CatalogSource> {
@@ -774,6 +781,56 @@ fn close_site() -> Result<bool> {
     Ok(answer.starts_with("HTTP/1.1 200"))
 }
 
+fn run_setup(db: &Db, check: bool) -> Result<()> {
+    let profile = data_folder()?.join("chrome");
+    if check {
+        let mut browser = Browser::open(&profile)?;
+        for account in &setup::ACCOUNTS {
+            let state = if account.is_signed_in(&mut browser)? {
+                "signed in"
+            } else {
+                "not signed in"
+            };
+            println!("{}: {state}", account.name);
+        }
+        return Ok(());
+    }
+    if !io::stdin().is_terminal() {
+        return Err(Error::input(
+            "setup asks questions. Run it in your own terminal: groceries setup",
+        ));
+    }
+    let (mut input, mut output) = (io::stdin().lock(), io::stdout());
+    println!(
+        "Your answers and your sign-in stay on this computer, in {}.\n",
+        data_folder()?.display()
+    );
+    let known = |value: Option<String>| value.map_or(String::new(), |value| format!(" [{value}]"));
+    if let Some(cep) = setup::ask(
+        &format!("Postal code (CEP){}:", known(db.cep()?)),
+        &mut input,
+        &mut output,
+    )? {
+        db.set_cep(&cep)?;
+    }
+    let question = format!("Neighbourhood{}:", known(db.neighbourhood()?));
+    if let Some(name) = setup::ask(&question, &mut input, &mut output)? {
+        db.set_neighbourhood(&name)?;
+    }
+    println!();
+    let mut browser = Browser::open(&profile)?;
+    for account in &setup::ACCOUNTS {
+        setup::sign_in(account.name, &mut input, &mut output, || {
+            account.is_signed_in(&mut browser)
+        })?;
+    }
+    // A clean exit of Chrome saves the sign-in.
+    drop(browser);
+    println!();
+    sync(db, Vec::new())?;
+    address(db, None, None)
+}
+
 fn run(cli: Cli) -> Result<()> {
     let db = Db::open(&data_folder()?.join("groceries.db"))?;
     match cli.command {
@@ -860,6 +917,7 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Serve => serve(&db),
+        Command::Setup { check } => run_setup(&db, check),
     }
 }
 
