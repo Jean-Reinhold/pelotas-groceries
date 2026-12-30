@@ -15,6 +15,7 @@ use mercados::{
     product::{Product, StoreId},
     store::{
         CatalogSource, LiveSource,
+        amazon::Amazon,
         guanabara::{Guanabara, GuanabaraLive},
         nicolini::Nicolini,
         peruzzo::Peruzzo,
@@ -239,20 +240,26 @@ fn read_live(db: &Db, terms: &[String], stores: &[StoreId]) -> Result<Vec<Produc
         return Ok(found);
     }
     let mut browser = Browser::open(&data_folder()?.join("chrome"))?;
-    for &branch in stores {
+    for &store in stores {
         for term in terms {
-            let result = GuanabaraLive {
-                browser: &mut browser,
-                branch,
-            }
-            .search(term);
+            let result = match store {
+                StoreId::Amazon => Amazon {
+                    browser: &mut browser,
+                }
+                .search(term),
+                _ => GuanabaraLive {
+                    browser: &mut browser,
+                    branch: store,
+                }
+                .search(term),
+            };
             match result {
                 Ok(mut products) => {
                     db.save_live(&mut products)?;
                     found.append(&mut products);
                 }
                 Err(error) => {
-                    eprintln!("{branch}: {error}. The list has no live prices of this store");
+                    eprintln!("{store}: {error}. The list has no live prices of this store");
                     break;
                 }
             }
@@ -270,7 +277,7 @@ fn find(
     json: bool,
 ) -> Result<()> {
     let wanted = |store: &StoreId| stores.is_empty() || stores.contains(store);
-    let live: Vec<StoreId> = WITH_CATALOG
+    let live: Vec<StoreId> = StoreId::ALL
         .into_iter()
         .filter(|s| s.is_live() && wanted(s) && !offline)
         .collect();
