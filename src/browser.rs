@@ -149,6 +149,8 @@ impl Browser {
         };
         browser.call("Page.enable", json!({}))?;
         browser.call("Network.enable", json!({}))?;
+        // Chrome ignores mouse clicks in a tab that another tab covers.
+        browser.call("Page.bringToFront", json!({}))?;
         Ok(browser)
     }
 
