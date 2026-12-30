@@ -3,15 +3,19 @@
 //! The user signs in on the page of the store, in the Chrome window of this tool. The tool never asks for a
 //! password and never reads who is signed in. It only checks whether somebody is.
 
-use crate::{browser::Browser, error::Result};
+use crate::{browser::Browser, error::Result, product::StoreId};
 use std::{
     io::{BufRead, Write},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 pub struct Account {
     pub name: &'static str,
     pub url: &'static str,
+    /// The page where a customer signs in or creates an account.
+    pub login: &'static str,
+    pub stores: &'static [StoreId],
     /// JavaScript that gives true only when somebody is signed in.
     check: &'static str,
 }
@@ -21,6 +25,8 @@ pub const ACCOUNTS: [Account; 2] = [
     Account {
         name: "Guanabara",
         url: "https://smguanabaraonline.com.br/",
+        login: "https://smguanabaraonline.com.br/",
+        stores: &[StoreId::GuanabaraDomPedro, StoreId::GuanabaraDAlmeida],
         // The header has the cart in both cases, and "Entrar" only for a visitor.
         check: "(() => {
             const text = [...document.querySelectorAll('header')].map(header => header.innerText).join(' ')
@@ -30,6 +36,8 @@ pub const ACCOUNTS: [Account; 2] = [
     Account {
         name: "Peruzzo",
         url: "https://www.compreperuzzo.com.br/pelotas",
+        login: "https://www.compreperuzzo.com.br/pelotas/conta/login",
+        stores: &[StoreId::Peruzzo],
         // The page with the orders sends a visitor to the login page. The script does not read the page.
         check: "location.host === 'www.compreperuzzo.com.br' && fetch('/pelotas/conta/pedidos')
             .then(answer => answer.ok && !answer.url.includes('/conta/login'))",
@@ -43,6 +51,23 @@ impl Account {
         Ok(browser
             .wait_for(self.check, Duration::from_secs(8))?
             .is_some())
+    }
+
+    /// Shows the login page and waits until the user signed in there. Returns false when the time is over.
+    pub fn wait_for_sign_in(&self, browser: &mut Browser, limit: Duration) -> Result<bool> {
+        let deadline = Instant::now() + limit;
+        browser.go(self.login)?;
+        // The check runs beside the page, so it does not disturb the user who types there.
+        while Instant::now() < deadline {
+            if browser
+                .wait_for(self.check, Duration::from_millis(100))?
+                .is_some()
+            {
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_secs(3));
+        }
+        Ok(false)
     }
 }
 
@@ -133,6 +158,23 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("96010-300")
+        );
+    }
+
+    #[test]
+    fn every_account_names_its_own_stores() {
+        let stores: Vec<StoreId> = ACCOUNTS
+            .iter()
+            .flat_map(|account| account.stores)
+            .copied()
+            .collect();
+        assert_eq!(
+            stores,
+            [
+                StoreId::GuanabaraDomPedro,
+                StoreId::GuanabaraDAlmeida,
+                StoreId::Peruzzo
+            ]
         );
     }
 }

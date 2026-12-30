@@ -160,6 +160,13 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Open the login page of a store in Chrome, and wait until you signed in there
+    Login {
+        store: StoreId,
+        /// Wait this many minutes
+        #[arg(long, value_name = "MINUTES", default_value_t = 15)]
+        wait: u64,
+    },
     /// Fill the carts of the plan that you approved on the page. You check each cart and pay yourself
     Fill {
         /// Wait this many minutes for the approval
@@ -944,6 +951,31 @@ fn run_setup(db: &Db, check: bool) -> Result<()> {
     address(db, None, None)
 }
 
+fn login(store: StoreId, wait: u64) -> Result<()> {
+    let account = setup::ACCOUNTS
+        .iter()
+        .find(|account| account.stores.contains(&store));
+    let Some(account) = account else {
+        println!("{store} needs no account.");
+        return Ok(());
+    };
+    let mut browser = Browser::open(&data_folder()?.join("chrome"))?;
+    if !account.is_signed_in(&mut browser)? {
+        println!(
+            "Sign in to {} or create an account in the Chrome window. This command goes on by itself.",
+            account.name
+        );
+        if !account.wait_for_sign_in(&mut browser, Duration::from_secs(wait * 60))? {
+            return Err(Error::input(format!(
+                "nobody signed in to {} in {wait} minutes",
+                account.name
+            )));
+        }
+    }
+    println!("{}: signed in.", account.name);
+    Ok(())
+}
+
 fn fill_carts(db: &Db, wait: u64) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(wait * 60);
     let plan = loop {
@@ -1132,6 +1164,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Serve => serve(&db),
         Command::Setup { check } => run_setup(&db, check),
         Command::Refresh { stores } => refresh_prices(&db, &stores),
+        Command::Login { store, wait } => login(store, wait),
         Command::Fill { wait } => fill_carts(&db, wait),
     }
 }
