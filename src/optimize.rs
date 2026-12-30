@@ -2,6 +2,7 @@
 
 use crate::money::Money;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, hash_map::Entry};
 
 /// What a store charges to deliver one order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +29,167 @@ impl Delivery {
     }
 }
 
+/// The most states that the exact search keeps for one line of the cart.
+const LIMIT: usize = 200_000;
+
+/// Finds the cheapest plan that orders from every one of the chosen stores.
+///
+/// Goes through the cart line by line. Two choices lead to the same state when every store has the same
+/// order amount, so only the cheaper one can be part of the best plan. An amount above the last limit
+/// of a store (minimum order or free delivery) changes nothing more, so all of these count as equal.
+/// A quick search with few states gives a first plan. The exact search then drops every state that
+/// cannot become cheaper than that plan.
+///
+/// None means that these stores do not accept any split of the cart.
+pub fn cheapest(cart: &[Costs], stores: &[Delivery], chosen: &[usize]) -> Option<Plan> {
+    let quick = search(cart, stores, chosen, 64, None);
+    let best = search(
+        cart,
+        stores,
+        chosen,
+        LIMIT,
+        quick.as_ref().map(|plan| plan.total),
+    );
+    best.or(quick)
+}
+
+struct State {
+    /// The order amount per chosen store, up to its last limit.
+    amounts: Vec<i64>,
+    cost: i64,
+    parent: usize,
+    store: usize,
+}
+
+fn search(
+    cart: &[Costs],
+    stores: &[Delivery],
+    chosen: &[usize],
+    limit: usize,
+    known: Option<Money>,
+) -> Option<Plan> {
+    // At least one centavo, so that an amount of zero always means "no order".
+    let caps: Vec<i64> = chosen
+        .iter()
+        .map(|s| {
+            stores[*s]
+                .minimum
+                .max(stores[*s].free_from.unwrap_or_default())
+                .0
+                .max(1)
+        })
+        .collect();
+    let options = |line: usize| {
+        chosen
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, store)| cart[line][*store].map(|cost| (i, cost.0)))
+    };
+    let mut lines: Vec<usize> = (0..cart.len())
+        .filter(|line| options(*line).next().is_some())
+        .collect();
+    // Lines with a large price difference first: they decide the plan, so bad states end early.
+    lines.sort_by_key(|line| {
+        let mut prices: Vec<i64> = options(*line).map(|(_, cost)| cost).collect();
+        prices.sort_unstable();
+        std::cmp::Reverse(prices.get(1).map_or(i64::MAX, |second| second - prices[0]))
+    });
+    let mut rest: i64 = lines
+        .iter()
+        .filter_map(|line| options(*line).map(|(_, cost)| cost).min())
+        .sum();
+    let fees: i64 = chosen
+        .iter()
+        .filter(|s| stores[**s].free_from.is_none())
+        .map(|s| stores[*s].fee.0)
+        .sum();
+    let highest = known.map_or(i64::MAX, |known| known.0 - fees);
+
+    let mut proven = true;
+    let mut layers = vec![vec![State {
+        amounts: vec![0; chosen.len()],
+        cost: 0,
+        parent: 0,
+        store: 0,
+    }]];
+    for line in &lines {
+        rest -= options(*line).map(|(_, cost)| cost).min().unwrap_or(0);
+        let mut next: Vec<State> = Vec::new();
+        let mut seen: HashMap<Vec<i64>, usize> = HashMap::new();
+        for (parent, state) in layers.last()?.iter().enumerate() {
+            for (store, price) in options(*line) {
+                let cost = state.cost + price;
+                if cost + rest > highest {
+                    continue;
+                }
+                let mut amounts = state.amounts.clone();
+                amounts[store] = (amounts[store] + price).min(caps[store]);
+                match seen.entry(amounts) {
+                    Entry::Occupied(at) => {
+                        let old = &mut next[*at.get()];
+                        if cost < old.cost {
+                            (old.cost, old.parent, old.store) = (cost, parent, store);
+                        }
+                    }
+                    Entry::Vacant(at) => {
+                        next.push(State {
+                            amounts: at.key().clone(),
+                            cost,
+                            parent,
+                            store,
+                        });
+                        at.insert(next.len() - 1);
+                    }
+                }
+            }
+        }
+        if next.len() > limit {
+            proven = false;
+            next = keep_best(next, limit, &caps);
+        }
+        layers.push(next);
+    }
+
+    let last = layers.last()?;
+    let finish = |state: &State| -> Option<i64> {
+        let fees = chosen.iter().zip(&state.amounts).map(|(store, amount)| {
+            (*amount > 0)
+                .then(|| stores[*store].cost(Money(*amount)))
+                .flatten()
+                .map(|fee| fee.0)
+        });
+        Some(state.cost + fees.sum::<Option<i64>>()?)
+    };
+    let (mut at, _) = last
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| Some((i, finish(s)?)))
+        .min_by_key(|(_, total)| *total)?;
+    let mut choice = vec![None; cart.len()];
+    for (line, layer) in lines.iter().zip(&layers[1..]).rev() {
+        choice[*line] = Some(chosen[layer[at].store]);
+        at = layer[at].parent;
+    }
+    plan(cart, stores, &choice, proven)
+}
+
+/// Keeps half of the states for a low cost, and half for being close to the limits of the stores.
+fn keep_best(mut states: Vec<State>, limit: usize, caps: &[i64]) -> Vec<State> {
+    states.sort_unstable_by_key(|state| state.cost);
+    let mut far = states.split_off(limit / 2);
+    let short = |s: &State| {
+        s.amounts
+            .iter()
+            .zip(caps)
+            .map(|(amount, cap)| cap - amount)
+            .sum::<i64>()
+    };
+    far.sort_by_cached_key(|state| state.cost + short(state));
+    far.truncate(limit - states.len());
+    states.append(&mut far);
+    states
+}
+
 /// One line of the cart: what it costs at each store. None means that the store does not have it.
 pub type Costs = Vec<Option<Money>>;
 
@@ -52,7 +214,6 @@ pub struct Plan {
 }
 
 /// Makes the plan for a choice of store per line. None means that a store does not accept its order.
-#[allow(dead_code)] // Used by the optimizer in the next change.
 fn plan(
     cart: &[Costs],
     stores: &[Delivery],
@@ -138,5 +299,119 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(0, vec![1]), (1, vec![0])]
         );
+    }
+
+    #[test]
+    fn moves_a_line_to_reach_a_minimum_order() {
+        // Alone, each line is cheapest at store 0 except the last. Store 1 accepts orders from R$ 20,00.
+        let cart = [
+            costs(&[1000, 1050]),
+            costs(&[1000, 1300]),
+            costs(&[5000, 1000]),
+        ];
+        let stores = [delivery(0, 0, None), delivery(0, 2000, None)];
+        let plan = cheapest(&cart, &stores, &[0, 1]).unwrap();
+        assert_eq!((plan.total, plan.proven), (Money(1050 + 1000 + 1000), true));
+        assert_eq!(plan.orders[1].lines, [0, 2]);
+    }
+
+    #[test]
+    fn pays_more_for_an_item_to_get_free_delivery() {
+        let cart = [costs(&[1000, 1100]), costs(&[0, 6900])];
+        let stores = [delivery(990, 0, None), delivery(1500, 0, Some(8000))];
+        assert_eq!(cheapest(&cart, &stores, &[1]).unwrap().total, Money(8000));
+        // Both stores: R$ 10,00 + 9,90 and R$ 69,00 + 15,00.
+        assert_eq!(
+            cheapest(&cart, &stores, &[0, 1]).unwrap().total,
+            Money(1000 + 990 + 6900 + 1500)
+        );
+    }
+
+    #[test]
+    fn rejects_stores_that_do_not_accept_the_order() {
+        let cart = [costs(&[1000, 900])];
+        let stores = [delivery(0, 5000, None), delivery(0, 0, None)];
+        assert_eq!(cheapest(&cart, &stores, &[0]), None);
+        assert_eq!(cheapest(&cart, &stores, &[0, 1]), None);
+        assert_eq!(cheapest(&cart, &stores, &[1]).unwrap().total, Money(900));
+    }
+
+    /// Tries every choice of store for every line.
+    fn brute_force(cart: &[Costs], stores: &[Delivery], chosen: &[usize]) -> Option<Money> {
+        let mut choices: Vec<Vec<Option<usize>>> = vec![vec![]];
+        for line in cart {
+            let mut options: Vec<Option<usize>> = chosen
+                .iter()
+                .filter(|s| line[**s].is_some())
+                .map(|s| Some(*s))
+                .collect();
+            if options.is_empty() {
+                options.push(None);
+            }
+            choices = choices
+                .iter()
+                .flat_map(|c| options.iter().map(move |o| [&c[..], &[*o]].concat()))
+                .collect();
+        }
+        choices
+            .iter()
+            .filter_map(|choice| plan(cart, stores, choice, true))
+            .filter(|plan| plan.orders.len() == chosen.len())
+            .map(|plan| plan.total)
+            .min()
+    }
+
+    /// Repeatable random numbers (xorshift).
+    struct Random(u64);
+    impl Random {
+        fn below(&mut self, limit: i64) -> i64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % limit as u64) as i64
+        }
+    }
+
+    fn random_case(
+        random: &mut Random,
+        lines: usize,
+        stores: usize,
+    ) -> (Vec<Costs>, Vec<Delivery>) {
+        let cart = (0..lines)
+            .map(|_| {
+                let base = 200 + random.below(3000);
+                (0..stores)
+                    .map(|_| (random.below(5) > 0).then(|| Money(base + random.below(base / 2))))
+                    .collect()
+            })
+            .collect();
+        let stores = (0..stores)
+            .map(|_| {
+                let minimum = [0, 2000, 5000][random.below(3) as usize];
+                let free = (random.below(3) == 0).then(|| minimum + 3000 + random.below(4000));
+                delivery(random.below(2000), minimum, free)
+            })
+            .collect();
+        (cart, stores)
+    }
+
+    #[test]
+    fn finds_the_same_total_as_brute_force() {
+        let mut random = Random(20261230);
+        let mut accepted = 0;
+        for case in 0..400 {
+            let (cart, stores) = random_case(&mut random, 7, 3);
+            for chosen in [&[0][..], &[1], &[0, 1], &[1, 2], &[0, 1, 2]] {
+                let plan = cheapest(&cart, &stores, chosen);
+                let expected = brute_force(&cart, &stores, chosen);
+                assert_eq!(
+                    plan.as_ref().map(|p| p.total),
+                    expected,
+                    "case {case}, stores {chosen:?}: {cart:?} {stores:?}"
+                );
+                accepted += usize::from(plan.is_some_and(|plan| plan.proven));
+            }
+        }
+        assert!(accepted > 500, "only {accepted} cases had a plan");
     }
 }
