@@ -1,4 +1,4 @@
-//! Peruzzo Supergroceries in Pelotas. The shop is a Next.js site by Mercafacil.
+//! Peruzzo Supermercados in Pelotas. The shop is a Next.js site by Mercafacil.
 //!
 //! The category pages carry the products as JSON inside their scripts.
 
