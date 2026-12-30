@@ -8,6 +8,7 @@ repository = "https://github.com/Jean-Reinhold/mercados-pelotas"
 publish = false
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
 regex = "1"
 scraper = "0.23"
 serde = { version = "1", features = ["derive"] }
