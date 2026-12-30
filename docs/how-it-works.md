@@ -20,6 +20,8 @@ Each store has its own adapter in [src/store](../src/store), because each shop r
 - Treichel, Nicolini and Peruzzo have a full catalogue. The tool waits 0.75 seconds between requests to a store, and stops when a store refuses a request.
 - Guanabara publishes a list of its products without prices. Its search answers only to a browser, so the tool opens a visible Chrome window with its own profile. It forgets these prices after a day.
 
+A catalogue can be a week old. `groceries refresh` reads only the chosen products again, so it takes seconds. The page and the comparison warn about a price that is older than a day.
+
 ## The search
 
 The search finds typos, words that sound the same, joined words, short forms such as `HIG` and `BCO`, and sizes in any form. It adds products with the same barcode. The result is wide on purpose, and the agent decides.
@@ -36,7 +38,7 @@ When a store does not tell its fee, the tool assumes the highest fee of the othe
 
 The page runs on your computer only and closes itself after 30 minutes without a visitor. It accepts changes only from itself, so another website cannot read your list or approve a plan.
 
-An approval holds the exact orders. When a price, a product or a fee changes, the approval ends.
+An approval holds the exact orders. When a price, a product, a quantity or a fee changes, the approval ends.
 
 ## The carts
 
