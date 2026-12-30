@@ -1,20 +1,6 @@
-//! The local copy of what each store sells.
+//! Searches the products of one store.
 
-use crate::{
-    error::{Error, Result},
-    product::{Product, StoreId},
-    search::Index,
-};
-use std::{
-    collections::HashSet,
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-    time::{Duration, SystemTime},
-};
-
-/// A catalogue is fresh for this long. Carts always use prices that the tool reads again.
-pub const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
+use crate::{product::Product, search::Index};
 
 pub struct Catalog {
     pub products: Vec<Product>,
@@ -62,118 +48,31 @@ impl Catalog {
     }
 }
 
-/// The folder with one JSONL file per store.
-pub struct Catalogs {
-    folder: PathBuf,
-}
-
-impl Catalogs {
-    pub fn new(folder: impl Into<PathBuf>) -> Catalogs {
-        Catalogs {
-            folder: folder.into(),
-        }
-    }
-
-    fn path(&self, store: StoreId) -> PathBuf {
-        self.folder.join(format!("{}.jsonl", store.slug()))
-    }
-
-    /// The time since the last download, or None when there is no catalogue.
-    pub fn age(&self, store: StoreId) -> Option<Duration> {
-        let modified = fs::metadata(self.path(store)).ok()?.modified().ok()?;
-        Some(
-            SystemTime::now()
-                .duration_since(modified)
-                .unwrap_or_default(),
-        )
-    }
-
-    /// Replaces the catalogue in one step. A failed write keeps the old one. Returns the number of products.
-    pub fn save(&self, store: StoreId, products: &[Product]) -> Result<usize> {
-        let mut seen = HashSet::new();
-        let mut lines = Vec::new();
-        for product in products.iter().filter(|p| seen.insert(p.sku.as_str())) {
-            serde_json::to_writer(&mut lines, product).map_err(|e| Error::data(e.to_string()))?;
-            lines.push(b'\n');
-        }
-        fs::create_dir_all(&self.folder)?;
-        write_whole(&self.path(store), &lines)?;
-        Ok(seen.len())
-    }
-
-    pub fn load(&self, store: StoreId) -> Result<Catalog> {
-        let path = self.path(store);
-        let text = fs::read_to_string(&path).map_err(|_| {
-            Error::input(format!(
-                "no catalogue for {store}. Run: mercados sync {}",
-                store.slug()
-            ))
-        })?;
-        let products = text
-            .lines()
-            .map(serde_json::from_str)
-            .collect::<std::result::Result<_, _>>()
-            .map_err(|e| Error::data(format!("cannot read {}: {e}", path.display())))?;
-        Ok(Catalog::new(products))
-    }
-}
-
-/// Writes a file so that readers see the old content or the new content, never a part.
-pub fn write_whole(path: &Path, content: &[u8]) -> Result<()> {
-    let part = path.with_extension(format!("part{}", std::process::id()));
-    let written = fs::File::create(&part).and_then(|mut file| {
-        file.write_all(content)?;
-        file.sync_all()
-    });
-    if let Err(error) = written.and_then(|()| fs::rename(&part, path)) {
-        let _ = fs::remove_file(&part);
-        return Err(error.into());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::money::Money;
-
-    fn product(sku: &str, name: &str) -> Product {
-        Product {
-            category: Some("LEITES".into()),
-            ean: Some("7891000325858".into()),
-            price: Some(Money(489)),
-            ..Product::new(StoreId::Nicolini, sku, name, "")
-        }
-    }
+    use crate::product::StoreId;
 
     #[test]
-    fn saves_each_product_once_and_finds_it_again() {
-        let folder = std::env::temp_dir().join(format!("mercados-catalog-{}", std::process::id()));
-        let catalogs = Catalogs::new(&folder);
-        assert_eq!(catalogs.age(StoreId::Nicolini), None);
-        assert!(
-            catalogs
-                .load(StoreId::Nicolini)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("mercados sync nicolini")
-        );
-
-        let milk = product("1", "LEITE ELEGE INTEGRAL 1L");
-        let saved = catalogs.save(
-            StoreId::Nicolini,
-            &[milk.clone(), milk.clone(), product("2", "ARROZ CAMIL 5KG")],
-        );
-        assert_eq!(saved.unwrap(), 2);
-        let catalog = catalogs.load(StoreId::Nicolini).unwrap();
-        assert_eq!(catalog.get("1"), Some(&milk));
-        assert_eq!(
-            catalog.search("leite integral").next().unwrap().product,
-            &milk
-        );
-        assert_eq!(catalog.search("7891000325858").count(), 2);
-        assert!(catalogs.age(StoreId::Nicolini).unwrap() < FRESH);
-        fs::remove_dir_all(folder).unwrap();
+    fn searches_names_categories_and_barcodes() {
+        let product = |sku: &str, name: &str, category: &str| Product {
+            category: Some(category.into()),
+            ean: (sku == "1").then(|| "7891000325858".into()),
+            ..Product::new(StoreId::Nicolini, sku, name, "")
+        };
+        let catalog = Catalog::new(vec![
+            product("1", "ELEGE INTEGRAL 1L", "LEITES"),
+            product("2", "CAMIL 5KG", "ARROZ"),
+        ]);
+        let skus = |query: &str| {
+            catalog
+                .search(query)
+                .map(|found| found.product.sku.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(skus("leite integral"), ["1"]);
+        assert_eq!(skus("arroz"), ["2"]);
+        assert_eq!(skus("7891000325858"), ["1"]);
+        assert_eq!(catalog.get("2").unwrap().name, "CAMIL 5KG");
     }
 }

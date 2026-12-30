@@ -2,7 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use mercados::{
-    catalog::{Catalogs, FRESH},
+    db::Db,
     error::{Error, Result},
     http::Client,
     product::StoreId,
@@ -12,6 +12,9 @@ use mercados::{
     },
 };
 use std::{env, path::PathBuf, process::ExitCode, thread, time::Duration};
+
+/// `sync` without a store downloads only catalogues that are older than this. Carts use prices that the tool reads again.
+const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Compares grocery carts across the online supermarkets of Pelotas, Brazil.
 /// This tool cannot place an order. Check out on the website of the store.
@@ -55,20 +58,24 @@ fn source(store: StoreId) -> Result<Box<dyn CatalogSource>> {
     })
 }
 
-fn cache_folder() -> Result<PathBuf> {
-    env::var_os("XDG_CACHE_HOME")
+/// The folder for the database and the Chrome profile. Carts live here, so it is not the cache folder.
+fn data_folder() -> Result<PathBuf> {
+    env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(".cache")))
-        .map(|cache| cache.join("mercados"))
-        .ok_or_else(|| Error::input("cannot find your home folder. Set XDG_CACHE_HOME"))
+        .or_else(|| env::home_dir().map(|home| home.join(".local/share")))
+        .map(|data| data.join("mercados"))
+        .ok_or_else(|| Error::input("cannot find your home folder. Set XDG_DATA_HOME"))
 }
 
-fn sync(catalogs: &Catalogs, stores: Vec<StoreId>) -> Result<()> {
+fn sync(db: &Db, stores: Vec<StoreId>) -> Result<()> {
     let stores = if stores.is_empty() {
-        WITH_CATALOG
-            .into_iter()
-            .filter(|s| catalogs.age(*s).is_none_or(|age| age > FRESH))
-            .collect()
+        let mut old = Vec::new();
+        for store in WITH_CATALOG {
+            if db.catalog_age(store)?.is_none_or(|age| age > FRESH) {
+                old.push(store);
+            }
+        }
+        old
     } else {
         stores
     };
@@ -84,7 +91,7 @@ fn sync(catalogs: &Catalogs, stores: Vec<StoreId>) -> Result<()> {
                     eprintln!("{store}: downloading the catalogue");
                     let count = source
                         .catalog(&|message| eprintln!("{store}: {message}"))
-                        .and_then(|products| catalogs.save(*store, &products));
+                        .and_then(|products| db.save_catalog(*store, &products));
                     match &count {
                         Ok(count) => eprintln!("{store}: saved {count} products"),
                         Err(error) => {
@@ -110,9 +117,9 @@ fn sync(catalogs: &Catalogs, stores: Vec<StoreId>) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let catalogs = Catalogs::new(cache_folder()?);
+    let db = Db::open(&data_folder()?.join("mercados.db"))?;
     match cli.command {
-        Command::Sync { stores } => sync(&catalogs, stores),
+        Command::Sync { stores } => sync(&db, stores),
     }
 }
 
