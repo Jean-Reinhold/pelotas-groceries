@@ -157,7 +157,18 @@ impl Hit {
     }
 }
 
-fn shop_id(branch: StoreId) -> &'static str {
+/// Chooses the branch in the same cookie as the branch window of the shop.
+pub fn choose_branch(browser: &mut Browser, branch: StoreId) -> Result<()> {
+    let shop = shop_id(branch);
+    browser.call(
+        "Network.setCookie",
+        json!({"name": "st_97", "value": format!("%7B%22id%22%3A%22{shop}%22%2C%22userSelected%22%3Atrue%7D"),
+            "domain": ".smguanabaraonline.com.br", "path": "/", "secure": true}),
+    )?;
+    Ok(())
+}
+
+pub fn shop_id(branch: StoreId) -> &'static str {
     match branch {
         StoreId::GuanabaraDAlmeida => "1392",
         _ => "229",
@@ -167,12 +178,7 @@ fn shop_id(branch: StoreId) -> &'static str {
 impl LiveSource for GuanabaraLive<'_> {
     fn search(&mut self, query: &str) -> Result<Vec<Product>> {
         let shop = shop_id(self.branch);
-        // The shop keeps the chosen branch in this cookie, the same as its branch window does.
-        self.browser.call(
-            "Network.setCookie",
-            json!({"name": "st_97", "value": format!("%7B%22id%22%3A%22{shop}%22%2C%22userSelected%22%3Atrue%7D"),
-                "domain": ".smguanabaraonline.com.br", "path": "/", "secure": true}),
-        )?;
+        choose_branch(self.browser, self.branch)?;
         self.browser
             .go(&format!("{HOST}/busca/{}", url_part(query)))?;
         let wanted = format!("sense.osuper.com.br/97/{shop}/v2/search");

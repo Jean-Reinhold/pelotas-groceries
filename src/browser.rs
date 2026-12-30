@@ -196,6 +196,26 @@ impl Browser {
         }
     }
 
+    pub fn reload(&mut self) -> Result<()> {
+        self.call("Page.reload", json!({}))?;
+        Ok(())
+    }
+
+    /// Clicks a point of the window with the mouse.
+    pub fn click(&mut self, x: f64, y: f64) -> Result<()> {
+        for (kind, button, count) in [
+            ("mouseMoved", "none", 0),
+            ("mousePressed", "left", 1),
+            ("mouseReleased", "left", 1),
+        ] {
+            self.call(
+                "Input.dispatchMouseEvent",
+                json!({"type": kind, "x": x, "y": y, "button": button, "clickCount": count}),
+            )?;
+        }
+        Ok(())
+    }
+
     /// Waits until the script gives a value other than null, false or an empty string.
     pub fn wait_for(&mut self, script: &str, limit: Duration) -> Result<Option<Value>> {
         let deadline = Instant::now() + limit;
