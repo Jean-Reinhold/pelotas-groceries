@@ -15,4 +15,5 @@ pub mod search;
 pub mod settings;
 pub mod size;
 pub mod store;
+pub mod table;
 pub mod text;
