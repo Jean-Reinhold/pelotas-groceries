@@ -1015,9 +1015,13 @@ fn read_account(db: &Db, store: StoreId, browser: &mut Browser) -> Result<()> {
     let mut clubs = db.clubs()?;
     clubs.insert(store);
     db.set_clubs(&clubs)?;
+    let from = match delivery.minimum {
+        Money::ZERO => String::new(),
+        minimum => format!(", for orders from {minimum}"),
+    };
     println!(
-        "{store}: delivery to the address of your account costs {}, for orders from {}.",
-        delivery.fee, delivery.minimum
+        "{store}: delivery to the address of your account costs {}{from}.",
+        delivery.fee
     );
     Ok(())
 }
