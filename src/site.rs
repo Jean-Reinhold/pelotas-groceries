@@ -112,6 +112,11 @@ fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
         line: i64,
     }
     #[derive(Deserialize)]
+    struct Club {
+        store: StoreId,
+        member: bool,
+    }
+    #[derive(Deserialize)]
     struct Change {
         store: StoreId,
         fee: String,
@@ -136,6 +141,16 @@ fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
             db.set_quantity(wanted.line, wanted.quantity)
         }
         "/remove" => db.remove_line(read::<Remove>(text)?.line),
+        "/club" => {
+            let club: Club = read(text)?;
+            let mut clubs = db.clubs()?;
+            if club.member {
+                clubs.insert(club.store);
+            } else {
+                clubs.remove(&club.store);
+            }
+            db.set_clubs(&clubs)
+        }
         "/delivery" => {
             let wanted: Change = read(text)?;
             let fee = Money::parse(&wanted.fee)
@@ -224,7 +239,7 @@ impl Site {
         } else if method == Method::Post
             && matches!(
                 path.as_str(),
-                "/approve" | "/revoke" | "/pick" | "/delivery" | "/quantity" | "/remove"
+                "/approve" | "/revoke" | "/pick" | "/delivery" | "/quantity" | "/remove" | "/club"
             )
         {
             // A form of another website cannot send this origin together with JSON.
@@ -410,5 +425,24 @@ mod tests {
         send("/remove", 0).unwrap();
         assert!(send("/remove", 0).is_err());
         assert!(db.lines().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_club_member_gets_the_club_price() {
+        let db = Db::in_memory().unwrap();
+        let line = db.add_line("cerveja", 1).unwrap();
+        let beer = Product {
+            price: Some(Money(5999)),
+            club_price: Some(Money(5748)),
+            ..Product::new(StoreId::Nicolini, "1", "CERVEJA", "")
+        };
+        db.choose(line, StoreId::Nicolini, Some(&beer), 1, None)
+            .unwrap();
+        let cost = || data(&db).unwrap()["costs"][line.to_string()]["nicolini"].clone();
+        assert_eq!(cost(), 5999);
+        decide(&db, "/club", r#"{"store":"nicolini","member":true}"#).unwrap();
+        assert_eq!(cost(), 5748);
+        decide(&db, "/club", r#"{"store":"nicolini","member":false}"#).unwrap();
+        assert_eq!(cost(), 5999);
     }
 }
