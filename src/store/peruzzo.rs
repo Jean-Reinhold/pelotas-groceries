@@ -33,15 +33,10 @@ struct Item {
     /// The smallest weight in the cart, in kilograms. Only weighed goods have it.
     initial_weight: Option<f64>,
     department: Option<String>,
-    brand: Option<Brand>,
+    brand: Option<String>,
     stock: Option<f64>,
     limit_sale_cart: Option<f64>,
     club_sale: Option<serde::de::IgnoredAny>,
-}
-
-#[derive(Deserialize)]
-struct Brand {
-    name: String,
 }
 
 impl Item {
@@ -71,7 +66,7 @@ impl Item {
             format!("{HOST}/pelotas/produto/m/{}-{}", self.slug, self.model_id),
         );
         Some(Product {
-            brand: self.brand.map(|brand| brand.name),
+            brand: self.brand,
             category: self.department,
             price: if club {
                 Some(full)
@@ -194,7 +189,7 @@ mod tests {
         // The store sends __typename first.
         serde_json::from_str::<serde_json::Value>(&format!(
             r#"{{"__typename":"EcommerceProduct","id":"{id}","modelId":"9","name":"{name}","slug":"s","image":null,"price":{price},
-            "priceWithDiscount":{sale},"initialWeight":{},"department":"Mercearia Básica","brand":null,"stock":{stock},"limitSaleCart":null,
+            "priceWithDiscount":{sale},"initialWeight":{},"department":"Mercearia Básica","brand":"Sadia","stock":{stock},"limitSaleCart":null,
             "clubSale":{}}}"#,
             weight.map_or("null".into(), |w| w.to_string()),
             if club { r#"{"discount":12}"# } else { "null" }
@@ -251,6 +246,7 @@ mod tests {
             page.products[0].url,
             "https://www.compreperuzzo.com.br/pelotas/produto/m/s-9"
         );
+        assert_eq!(page.products[0].brand.as_deref(), Some("Sadia"));
         assert_eq!(
             (page.products[0].max_quantity, page.products[2].max_quantity),
             (Some(919), None)
