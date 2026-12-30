@@ -51,7 +51,7 @@ An approval holds the exact orders. When a price, a product, a quantity or a fee
 
 The tool has its own Chrome profile, and Chrome keeps your sign-ins there. `groceries login` can also copy a sign-in from another Chrome that programs can control. The copy goes from one Chrome to the other. The tool never prints it or writes it to another file.
 
-- Peruzzo gives an access token for about a day. The tool renews it with the request that the page of the store uses. Without any use for 30 days, you sign in again.
+- Peruzzo gives an access token for about a day. The tool renews it with the request that the page of the store uses. The sign-in lasts about 30 days, and then you sign in again.
 - Guanabara gives one for 30 days, and its page renews it.
 - Stok Center gives one without an end date.
 
