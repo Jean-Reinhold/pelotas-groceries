@@ -460,6 +460,20 @@ fn choose(db: &Db, id: i64, choices: &[String], accept: Option<&str>) -> Result<
         }
         parsed.push((store, Some(product), packs));
     }
+    let mut browser = None;
+    for (store, product, _) in &mut parsed {
+        if let (StoreId::Amazon, Some(product)) = (*store, product) {
+            let browser = match &mut browser {
+                Some(browser) => browser,
+                None => browser.insert(Browser::open(&data_folder()?.join("chrome"))?),
+            };
+            Amazon { browser }.check(product).map_err(|e| {
+                Error::input(format!("nothing changed. Amazon {}: {e}", product.sku))
+            })?;
+            db.save_live(std::slice::from_mut(product))?;
+        }
+    }
+    drop(browser);
     let mut refused = Vec::new();
     for (store, product, packs) in &parsed {
         if let Some(product) = product {
