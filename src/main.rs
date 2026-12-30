@@ -6,9 +6,11 @@ use mercados::{
     candidates::{self, Match},
     catalog::Catalog,
     db::Db,
+    delivery,
     error::{Error, Result},
     http::Client,
     money::Money,
+    optimize::Delivery,
     product::{Product, StoreId},
     store::{
         CatalogSource, LiveSource,
@@ -84,6 +86,30 @@ enum Command {
         #[arg(required = true, value_name = "STORE:SKU[xPACKS] | STORE:none")]
         choices: Vec<String>,
     },
+    /// Set the delivery address area and read the fees of the stores
+    Address {
+        /// The postal code, for example 96010-300
+        #[arg(long)]
+        cep: Option<String>,
+        /// The neighbourhood, for example Centro. Nicolini needs it
+        #[arg(long)]
+        neighbourhood: Option<String>,
+    },
+    /// Set the delivery rule of a store by hand, as its checkout shows it
+    Delivery {
+        store: StoreId,
+        /// The fee in BRL, for example 9,90
+        #[arg(value_parser = parse_money)]
+        fee: Money,
+        /// The smallest order that the store delivers
+        #[arg(long, value_parser = parse_money)]
+        minimum: Option<Money>,
+        /// Orders from this amount have free delivery
+        #[arg(long, value_parser = parse_money)]
+        free_from: Option<Money>,
+    },
+    /// Set the stores whose club you are a member of. Without a store, clears the list
+    Club { stores: Vec<StoreId> },
 }
 
 /// The stores whose catalogue the tool can download.
@@ -394,6 +420,87 @@ fn choose(db: &Db, id: i64, choices: &[String]) -> Result<()> {
     show_cart(db, false)
 }
 
+fn parse_money(text: &str) -> std::result::Result<Money, String> {
+    Money::parse(text).ok_or_else(|| "use an amount such as 9,90".into())
+}
+
+/// A product that the store can sell now, to ask for the delivery fee.
+fn sample(db: &Db, store: StoreId) -> Result<Product> {
+    let products = db.catalog(store)?;
+    let best = products
+        .into_iter()
+        .max_by_key(|p| p.max_quantity.unwrap_or(u32::MAX));
+    best.ok_or_else(|| {
+        Error::input(format!(
+            "no catalogue for {store}. Run: mercados sync {}",
+            store.slug()
+        ))
+    })
+}
+
+fn address(db: &Db, cep: Option<String>, neighbourhood: Option<String>) -> Result<()> {
+    if let Some(cep) = cep {
+        db.set_cep(&cep)?;
+    }
+    if let Some(name) = neighbourhood {
+        db.set_neighbourhood(&name)?;
+    }
+    let http = Client::new(Duration::from_millis(750));
+    let mut fees = Vec::new();
+    if let Some(cep) = db.cep()? {
+        fees.push((
+            StoreId::Treichel,
+            sample(db, StoreId::Treichel).and_then(|p| delivery::treichel(&http, &cep, &p.sku)),
+        ));
+    }
+    if let Some(name) = db.neighbourhood()? {
+        fees.push((
+            StoreId::Nicolini,
+            sample(db, StoreId::Nicolini).and_then(|p| delivery::nicolini(&http, &name, &p.sku)),
+        ));
+    }
+    for (store, fee) in fees {
+        match fee {
+            Ok(fee) => db.set_delivery(store, &fee)?,
+            Err(error) => eprintln!("{store}: {error}"),
+        }
+    }
+    show_deliveries(db)
+}
+
+fn show_deliveries(db: &Db) -> Result<()> {
+    let known = db.deliveries()?;
+    let mut rows = vec![
+        ["STORE", "FEE", "MINIMUM", "FREE FROM"]
+            .map(String::from)
+            .to_vec(),
+    ];
+    for store in StoreId::ALL {
+        let rule = known
+            .get(&store)
+            .copied()
+            .unwrap_or_else(|| delivery::published(store));
+        let fee = if known.contains_key(&store) {
+            rule.fee.to_string()
+        } else {
+            "unknown".into()
+        };
+        let minimum = if rule.minimum > Money::ZERO {
+            rule.minimum.to_string()
+        } else {
+            "-".into()
+        };
+        rows.push(vec![
+            store.slug().into(),
+            fee,
+            minimum,
+            rule.free_from.map_or("-".into(), |m| m.to_string()),
+        ]);
+    }
+    print!("{}", table(&rows));
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     let db = Db::open(&data_folder()?.join("mercados.db"))?;
     match cli.command {
@@ -433,6 +540,25 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Clear => db.clear_cart(),
         Command::Choose { line, choices } => choose(&db, line, &choices),
+        Command::Address { cep, neighbourhood } => address(&db, cep, neighbourhood),
+        Command::Delivery {
+            store,
+            fee,
+            minimum,
+            free_from,
+        } => {
+            let minimum = minimum.unwrap_or(delivery::published(store).minimum);
+            db.set_delivery(
+                store,
+                &Delivery {
+                    fee,
+                    minimum,
+                    free_from,
+                },
+            )?;
+            show_deliveries(&db)
+        }
+        Command::Club { stores } => db.set_clubs(&stores.into_iter().collect()),
     }
 }
 
