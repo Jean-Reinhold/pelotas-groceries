@@ -1,0 +1,180 @@
+//! The user's go-ahead for one plan. Without it, the tool fills no cart.
+//!
+//! The approval holds the exact orders. When a price, a product or a fee changes, it is no longer valid.
+
+use crate::{
+    compare::{Comparison, Plan},
+    db::{Db, from_json, now, to_json},
+    error::{Error, Result},
+    product::StoreId,
+};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FillState {
+    Filling,
+    Done,
+    Failed,
+}
+
+/// How far the tool is with the cart of one store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Fill {
+    pub state: FillState,
+    pub message: String,
+}
+
+fn stores(plan: &Plan) -> Vec<StoreId> {
+    plan.orders.iter().map(|order| order.store).collect()
+}
+
+impl Comparison {
+    pub fn plan_for(&self, wanted: &[StoreId]) -> Option<&Plan> {
+        self.plans.iter().find(|plan| stores(plan) == wanted)
+    }
+}
+
+impl Db {
+    /// Approves the plan of these stores. The total must be the one that the user saw.
+    pub fn approve(&self, wanted: &[StoreId], total: i64) -> Result<()> {
+        let comparison = Comparison::load(self)?;
+        let plan = comparison
+            .plan_for(wanted)
+            .filter(|plan| plan.total.0 == total);
+        let plan = plan.ok_or_else(|| {
+            Error::input("the prices changed since this page showed them. Look at the plan again")
+        })?;
+        let mut db = self.lock();
+        let change = db.transaction()?;
+        change.execute("DELETE FROM fill", [])?;
+        change.execute(
+            "INSERT OR REPLACE INTO approval (id, orders, at) VALUES (1, ?, ?)",
+            params![to_json(&plan.orders)?, now()],
+        )?;
+        change.commit()?;
+        Ok(())
+    }
+
+    pub fn revoke(&self) -> Result<()> {
+        self.lock()
+            .execute_batch("DELETE FROM approval; DELETE FROM fill;")?;
+        Ok(())
+    }
+
+    /// The approved plan, when the cart still gives exactly the same orders.
+    pub fn approved(&self) -> Result<Option<Plan>> {
+        let orders: Option<String> = self
+            .lock()
+            .query_row("SELECT orders FROM approval", [], |row| row.get(0))
+            .optional()?;
+        let Some(orders) = orders else {
+            return Ok(None);
+        };
+        let comparison = match Comparison::load(self) {
+            Ok(comparison) => comparison,
+            Err(Error::Input(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        for plan in comparison.plans {
+            if to_json(&plan.orders)? == orders {
+                return Ok(Some(plan));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn set_fill(&self, store: StoreId, state: FillState, message: &str) -> Result<()> {
+        self.lock().execute(
+            "INSERT OR REPLACE INTO fill (store, state, message) VALUES (?, ?, ?)",
+            params![store.slug(), to_json(&state)?, message],
+        )?;
+        Ok(())
+    }
+
+    pub fn fills(&self) -> Result<BTreeMap<StoreId, Fill>> {
+        let db = self.lock();
+        let mut statement = db.prepare("SELECT store, state, message FROM fill")?;
+        let mut rows = statement.query([])?;
+        let mut fills = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let (store, state): (String, String) = (row.get(0)?, row.get(1)?);
+            fills.insert(
+                store.parse().map_err(Error::Data)?,
+                Fill {
+                    state: from_json(&state)?,
+                    message: row.get(2)?,
+                },
+            );
+        }
+        Ok(fills)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{money::Money, optimize::Delivery, product::Product};
+
+    fn cart() -> (Db, i64) {
+        let db = Db::in_memory().unwrap();
+        let line = db.add_line("leite 1l", 6).unwrap();
+        let milk = Product {
+            price: Some(Money(500)),
+            ..Product::new(StoreId::Nicolini, "1", "LEITE 1L", "")
+        };
+        db.choose(line, StoreId::Nicolini, Some(&milk), 6, None)
+            .unwrap();
+        db.set_delivery(
+            StoreId::Nicolini,
+            &Delivery {
+                fee: Money(999),
+                ..Delivery::default()
+            },
+        )
+        .unwrap();
+        (db, line)
+    }
+
+    #[test]
+    fn approves_only_what_the_user_saw() {
+        let (db, _) = cart();
+        assert_eq!(db.approved().unwrap(), None);
+        assert!(db.approve(&[StoreId::Nicolini], 3000).is_err());
+        assert!(db.approve(&[StoreId::Peruzzo], 3999).is_err());
+        db.approve(&[StoreId::Nicolini], 3999).unwrap();
+        assert_eq!(db.approved().unwrap().unwrap().total, Money(3999));
+        db.set_fill(StoreId::Nicolini, FillState::Done, "6 produtos")
+            .unwrap();
+        assert_eq!(
+            db.fills().unwrap()[&StoreId::Nicolini].state,
+            FillState::Done
+        );
+        db.revoke().unwrap();
+        assert_eq!(
+            (db.approved().unwrap(), db.fills().unwrap().len()),
+            (None, 0)
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_cart_ends_the_approval() {
+        let (db, line) = cart();
+        db.approve(&[StoreId::Nicolini], 3999).unwrap();
+        db.set_quantity(line, 7).unwrap();
+        assert_eq!(db.approved().unwrap(), None);
+        db.set_quantity(line, 6).unwrap();
+        assert!(db.approved().unwrap().is_some());
+        db.set_delivery(
+            StoreId::Nicolini,
+            &Delivery {
+                fee: Money(1299),
+                ..Delivery::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(db.approved().unwrap(), None);
+    }
+}
