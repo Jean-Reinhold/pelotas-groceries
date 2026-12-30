@@ -371,4 +371,36 @@ mod tests {
         );
         assert_eq!(result.plans[0].orders[0].store, StoreId::Treichel);
     }
+
+    #[test]
+    fn buys_a_picked_item_at_its_store_while_it_is_sold_there() {
+        use StoreId::{Nicolini, Treichel};
+        let fees = || [(Treichel, fee(0)), (Nicolini, fee(0))].into();
+        let mut picked = line(
+            1,
+            [
+                choice(Treichel, 100, None, 1, None),
+                choice(Nicolini, 900, None, 1, None),
+            ],
+        );
+        picked.pick = Some(Nicolini);
+        let result = Comparison::new(vec![picked.clone()], fees(), BTreeSet::new());
+        assert_eq!(
+            (result.plans[0].orders[0].store, result.plans[0].total),
+            (Nicolini, Money(900))
+        );
+        assert_eq!(result.unavailable, []);
+
+        picked.choices.insert(
+            Nicolini,
+            Choice {
+                packs: 1,
+                product: None,
+                read_at: 0,
+                note: None,
+            },
+        );
+        let result = Comparison::new(vec![picked], fees(), BTreeSet::new());
+        assert_eq!(result.plans[0].orders[0].store, Treichel);
+    }
 }
