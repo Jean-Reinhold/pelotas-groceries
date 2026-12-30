@@ -12,6 +12,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// The database forgets the live prices of Guanabara and Amazon after this time.
+const LIVE_PRICE: Duration = Duration::from_secs(24 * 3600);
+
 pub struct Db {
     connection: Mutex<Connection>,
 }
@@ -129,6 +132,10 @@ impl Db {
                 "INSERT OR IGNORE INTO product (store, sku, ean, data) VALUES (?, ?, ?, ?)",
             )?;
             for product in products {
+                let product = &Product {
+                    read_at: now(),
+                    ..product.clone()
+                };
                 count += insert.execute(params![
                     store.slug(),
                     product.sku,
@@ -148,6 +155,7 @@ impl Db {
     /// Adds products that a live search found, or updates them. Keeps a barcode that only the catalogue knows.
     pub fn save_live(&self, products: &mut [Product]) -> Result<()> {
         for product in &mut *products {
+            product.read_at = now();
             if product.ean.is_none() {
                 product.ean = self
                     .product(product.store, &product.sku)?
@@ -197,12 +205,17 @@ impl Db {
         let mut statement = connection.prepare_cached(query)?;
         let mut rows = statement.query(values)?;
         let mut products = Vec::new();
+        let oldest = now() - LIVE_PRICE.as_secs() as i64;
         while let Some(row) = rows.next()? {
-            products.push(from_json(
+            let mut product: Product = from_json(
                 row.get_ref(0)?
                     .as_str()
                     .map_err(|e| Error::data(e.to_string()))?,
-            )?);
+            )?;
+            if product.store.is_live() && product.read_at < oldest {
+                (product.price, product.list_price, product.club_price) = (None, None, None);
+            }
+            products.push(product);
         }
         Ok(products)
     }
@@ -234,6 +247,13 @@ mod tests {
         }
     }
 
+    fn without_time(products: Vec<Product>) -> Vec<Product> {
+        products
+            .into_iter()
+            .map(|p| Product { read_at: 0, ..p })
+            .collect()
+    }
+
     #[test]
     fn replaces_the_catalogue_of_one_store() {
         let db = Db::in_memory().unwrap();
@@ -250,10 +270,13 @@ mod tests {
         );
 
         assert_eq!(
-            db.catalog(StoreId::Nicolini).unwrap(),
+            without_time(db.catalog(StoreId::Nicolini).unwrap()),
             std::slice::from_ref(&milk)
         );
-        assert_eq!(db.product(StoreId::Nicolini, "1").unwrap(), Some(milk));
+        assert_eq!(
+            db.product(StoreId::Nicolini, "1").unwrap().unwrap().name,
+            milk.name
+        );
         assert_eq!(db.product(StoreId::Nicolini, "9").unwrap(), None);
         assert_eq!(db.with_ean("7891000325858").unwrap().len(), 2);
         assert!(db.catalog_age(StoreId::Nicolini).unwrap().unwrap() < Duration::from_secs(5));

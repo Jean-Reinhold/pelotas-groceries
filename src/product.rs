@@ -113,6 +113,9 @@ pub struct Product {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// When the tool read the prices, in seconds since 1970.
+    #[serde(default)]
+    pub read_at: i64,
 }
 
 impl Product {
@@ -139,6 +142,7 @@ impl Product {
             max_quantity: None,
             url: url.into(),
             image: None,
+            read_at: 0,
         }
     }
 
