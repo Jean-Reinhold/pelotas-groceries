@@ -16,7 +16,12 @@ let data, chosen, shown, busy = false
 
 const key = plan => plan.orders.map(order => order.store).join('+')
 const storesOf = plan => list(plan.orders.map(order => data.names[order.store]))
-const title = line => line.label || line.name
+// A number and its unit stay on one line.
+const together = text => text.replace(/(\d) (?=(?:kg|g|ml|L|l|m)\b)/g, '$1\u00a0')
+const title = line => together(line.label || line.name)
+// Three of the stores write their names in capitals, which are hard to read.
+const readable = name => together(/[a-zà-ú]/.test(name.replace(/\d+[a-z]+/g, '')) ? name
+  : name.toLowerCase().replace(/(^|[\s/.(+-])([a-zà-ú])/g, (all, before, letter) => before + letter.toUpperCase()).replace(/\b(De|Da|Do|E|Em|Com|Para|Ao|C)\b(?=[\s/])/g, word => word.toLowerCase()))
 const without = plan => list(plan.missing.map(id => title(data.lines.find(line => line.id === id))))
 const current = () => data.plans.find(plan => key(plan) === chosen) ?? data.plans[0]
 
@@ -38,7 +43,7 @@ function offer(line, store, plan) {
   button.ariaLabel = `Buy ${product.name} at ${data.names[store]} for ${money(cost)}`
   button.onclick = () => { chosen = null; send('/pick', {line: line.id, store}) }
   return el('li', {className: bought ? 'offer bought' : 'offer'}, name, button,
-    page ? el('a', {href: page, target: '_blank', rel: 'noreferrer', textContent: product.name}) : product.name,
+    page ? el('a', {href: page, target: '_blank', rel: 'noreferrer', textContent: readable(product.name)}) : readable(product.name),
     note ? el('span', {className: 'alert', textContent: `Differs: ${note}`}) : null)
 }
 
