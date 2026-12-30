@@ -81,7 +81,8 @@ function age() {
   const times = data.lines.flatMap(line => Object.values(line.choices)).filter(choice => choice.product?.price != null).map(choice => choice.read_at * 1000)
   if (!times.length) return ''
   const oldest = Math.min(...times), old = Date.now() - oldest > 24 * 3600 * 1000
-  return old ? ` Some prices are from ${dayTime(oldest)}. Ask the agent to refresh them.` : ` Prices read since ${dayTime(oldest)}.`
+  return !oldest ? ' Some prices have no date. Ask the agent to refresh them.'
+    : old ? ` Some prices are from ${dayTime(oldest)}. Ask the agent to refresh them.` : ` Prices read since ${dayTime(oldest)}.`
 }
 
 function items(plan) {
