@@ -13,7 +13,7 @@ It compares [Treichel](https://delivery.atacadotreichel.com.br), [Guanabara](htt
 1. You ask: "Whole milk, rice, beans and coffee for the month."
 2. The agent picks an equal product at each store. The tool refuses a product with another size, ply or kind, unless you accept the difference.
 3. A page on your computer shows every price, the cheapest plan, and orders split over several stores.
-4. You change what you want and click **Ready, fill my cart**.
+4. You change quantities, stores and delivery fees on the page, and click **Ready, fill my cart**.
 5. The tool fills one cart per store in a Chrome window. You check them and pay.
 
 ## Install
