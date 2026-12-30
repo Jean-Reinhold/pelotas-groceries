@@ -262,4 +262,42 @@ mod tests {
         assert_eq!(data["plans"][0]["total"], 2934);
         assert_eq!(data["names"]["nicolini"], "Nicolini");
     }
+
+    #[test]
+    fn takes_an_approval_only_from_its_own_page() {
+        let db = Db::in_memory().unwrap();
+        let line = db.add_line("leite 1l", 1).unwrap();
+        let milk = Product {
+            price: Some(Money(489)),
+            ..Product::new(StoreId::Nicolini, "1", "LEITE 1L", "")
+        };
+        db.choose(line, StoreId::Nicolini, Some(&milk), 1, None)
+            .unwrap();
+        db.set_delivery(StoreId::Nicolini, &Default::default())
+            .unwrap();
+        let site = Site::new("secret".into()).unwrap();
+        let port = site.port();
+        let local = format!("127.0.0.1:{port}");
+        let approve = |origin: &str, total: i64| {
+            let headers = format!("{local}\r\nOrigin: {origin}\r\nContent-Type: application/json");
+            ask(
+                port,
+                "POST",
+                "/approve",
+                &headers,
+                &format!(r#"{{"stores":["nicolini"],"total":{total}}}"#),
+            )
+            .0
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| site.run(&db));
+            assert_eq!(approve("https://evil.example", 489), 403);
+            assert_eq!(ask(port, "POST", "/approve", &local, "{}").0, 403);
+            assert_eq!(approve(&format!("http://{local}"), 1), 409);
+            assert!(db.approved().unwrap().is_none());
+            assert_eq!(approve(&format!("http://{local}"), 489), 200);
+            assert!(db.approved().unwrap().is_some());
+            ask(port, "POST", "/close", &local, "secret");
+        });
+    }
 }
