@@ -17,7 +17,7 @@ pub struct Db {
 }
 
 /// Each entry brings the database one version further. Never change an entry, only add new ones.
-const VERSIONS: [&str; 2] = [
+const VERSIONS: [&str; 3] = [
     "
     CREATE TABLE product (
         store TEXT NOT NULL,
@@ -35,6 +35,16 @@ const VERSIONS: [&str; 2] = [
         name TEXT NOT NULL,
         quantity INTEGER NOT NULL
     );
+",
+    "
+    CREATE TABLE choice (
+        line INTEGER NOT NULL REFERENCES line (id) ON DELETE CASCADE,
+        store TEXT NOT NULL,
+        packs INTEGER NOT NULL,
+        data TEXT,
+        read_at INTEGER NOT NULL,
+        PRIMARY KEY (line, store)
+    ) WITHOUT ROWID;
 ",
 ];
 

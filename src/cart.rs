@@ -1,11 +1,13 @@
 //! The cart that belongs to no store. Each line says what the user needs.
 
 use crate::{
-    db::Db,
+    db::{Db, from_json, now, to_json},
     error::{Error, Result},
+    product::{Product, StoreId},
 };
 use rusqlite::params;
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Line {
@@ -13,6 +15,18 @@ pub struct Line {
     /// What the user needs, in words: "leite integral 1l".
     pub name: String,
     pub quantity: u32,
+    /// What the agent decided for each store. A store without an entry still needs a decision.
+    pub choices: BTreeMap<StoreId, Choice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Choice {
+    /// How many units of the product cover the line. Two packs of 500 g can stand for one of 1 kg.
+    pub packs: u32,
+    /// None means that the agent found nothing suitable at this store.
+    pub product: Option<Product>,
+    /// When the tool read the price, in seconds since 1970.
+    pub read_at: i64,
 }
 
 /// The largest quantity of one line. More is a typing error.
@@ -72,9 +86,46 @@ impl Db {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 quantity: row.get(2)?,
+                choices: BTreeMap::new(),
             })
         })?;
-        Ok(lines.collect::<std::result::Result<_, _>>()?)
+        let mut lines = lines.collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut statement = db.prepare("SELECT line, store, packs, data, read_at FROM choice")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let (id, store): (i64, String) = (row.get(0)?, row.get(1)?);
+            let product = row
+                .get::<_, Option<String>>(3)?
+                .map(|data| from_json(&data))
+                .transpose()?;
+            let choice = Choice {
+                packs: row.get(2)?,
+                product,
+                read_at: row.get(4)?,
+            };
+            if let Some(line) = lines.iter_mut().find(|line| line.id == id) {
+                line.choices
+                    .insert(store.parse().map_err(Error::Data)?, choice);
+            }
+        }
+        Ok(lines)
+    }
+
+    /// Records the product that the agent chose for a line. None means that the store has nothing suitable.
+    pub fn choose(
+        &self,
+        line: i64,
+        store: StoreId,
+        product: Option<&Product>,
+        packs: u32,
+    ) -> Result<()> {
+        check_quantity(packs)?;
+        let data = product.map(to_json).transpose()?;
+        let changed = self.lock().execute(
+            "INSERT OR REPLACE INTO choice (line, store, packs, data, read_at) SELECT id, ?, ?, ?, ? FROM line WHERE id = ?",
+            params![store.slug(), packs, data, now(), line],
+        )?;
+        found(line, changed)
     }
 }
 
@@ -101,7 +152,8 @@ mod tests {
             Line {
                 id: milk,
                 name: "leite integral 1l".into(),
-                quantity: 12
+                quantity: 12,
+                choices: BTreeMap::new(),
             }
         );
         db.remove_line(milk).unwrap();
