@@ -28,8 +28,12 @@ pub fn published(store: StoreId) -> Delivery {
     }
 }
 
-/// Asks Treichel for the fee to a postal code, and for the end of the first delivery window at that fee. The store needs one product that it has in stock.
-pub fn treichel(http: &impl Http, cep: &str, sku: &str) -> Result<(Delivery, Option<String>)> {
+/// Asks Treichel for the fee to a postal code, and for the end of the first delivery window at that fee. The fee can depend on the products.
+pub fn treichel(
+    http: &impl Http,
+    cep: &str,
+    items: &[(&str, u32)],
+) -> Result<(Delivery, Option<String>)> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Answer {
@@ -55,7 +59,11 @@ pub fn treichel(http: &impl Http, cep: &str, sku: &str) -> Result<(Delivery, Opt
         #[serde(default)]
         price: i64,
     }
-    let body = json!({"items": [{"id": sku, "quantity": 1, "seller": "1"}], "country": "BRA", "postalCode": cep});
+    let items: Vec<Value> = items
+        .iter()
+        .map(|(sku, quantity)| json!({"id": sku, "quantity": quantity, "seller": "1"}))
+        .collect();
+    let body = json!({"items": items, "country": "BRA", "postalCode": cep});
     let url = "https://delivery.atacadotreichel.com.br/api/checkout/pub/orderForms/simulation";
     let answer: Answer = http.fetch(&Request::post(url, body.to_string()))?.json()?;
     let offers: Vec<(i64, Option<String>)> = answer
@@ -112,7 +120,16 @@ pub fn nicolini(http: &impl Http, neighbourhood: &str, sku: &str) -> Result<Deli
         ..Request::post(&url, json!({"id": id, "quantity": 1}).to_string())
     };
     let answer: Value = http.fetch(&request)?.json()?;
-    let rates = answer["shipping_rates"][0]["shipping_rates"]
+    let fee = nicolini_fee(&answer, neighbourhood)?;
+    Ok(Delivery {
+        fee,
+        ..published(StoreId::Nicolini)
+    })
+}
+
+/// The fee for a neighbourhood in a cart of Nicolini.
+pub fn nicolini_fee(cart: &Value, neighbourhood: &str) -> Result<Money> {
+    let rates = cart["shipping_rates"][0]["shipping_rates"]
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -128,10 +145,7 @@ pub fn nicolini(http: &impl Http, neighbourhood: &str, sku: &str) -> Result<Deli
         .collect();
     let wanted = area(neighbourhood);
     match areas.iter().find(|(name, _)| *name == wanted) {
-        Some((_, fee)) => Ok(Delivery {
-            fee: Money(*fee),
-            ..published(StoreId::Nicolini)
-        }),
+        Some((_, fee)) => Ok(Money(*fee)),
         None => {
             let names: Vec<&str> = areas.iter().map(|(name, _)| name.as_str()).collect();
             Err(Error::input(format!(
@@ -180,14 +194,14 @@ mod tests {
                 {"endDateUtc":"2026-12-30T20:00:59+00:00","price":500},{"endDateUtc":"2026-12-31T18:00:59+00:00","price":0}]},
             {"price":990,"deliveryChannel":"delivery","availableDeliveryWindows":[{"endDateUtc":"2026-12-31T12:00:59+00:00","price":0}]}]}]}"#,
         );
-        let (delivery, arrives) = treichel(&store, "96010300", "4442").unwrap();
+        let (delivery, arrives) = treichel(&store, "96010300", &[("4442", 1)]).unwrap();
         assert_eq!((delivery.fee, delivery.minimum), (Money(990), Money(20000)));
         assert_eq!(arrives.as_deref(), Some("2026-12-31T12:00"));
         assert!(
             treichel(
                 &Store(r#"{"logisticsInfo":[{"slas":[]}]}"#),
                 "01001000",
-                "4442"
+                &[("4442", 1)]
             )
             .is_err()
         );

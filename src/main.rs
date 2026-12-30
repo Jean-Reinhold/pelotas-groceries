@@ -506,8 +506,8 @@ fn address(db: &Db, cep: Option<String>, neighbourhood: Option<String>) -> Resul
     let http = Client::new(Duration::from_millis(750));
     let mut fees = Vec::new();
     if let Some(cep) = db.cep()? {
-        let answer =
-            sample(db, StoreId::Treichel).and_then(|p| delivery::treichel(&http, &cep, &p.sku));
+        let answer = sample(db, StoreId::Treichel)
+            .and_then(|p| delivery::treichel(&http, &cep, &[(&p.sku, 1)]));
         fees.push((StoreId::Treichel, answer));
     }
     if let Some(name) = db.neighbourhood()? {
