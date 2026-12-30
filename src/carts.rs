@@ -9,6 +9,7 @@ use crate::{
     fill::{Cart, Held, HeldItems, Item},
     http::Http,
     money::Money,
+    optimize::Delivery,
     product::StoreId,
     store::guanabara::{choose_branch, shop_id},
 };
@@ -198,6 +199,105 @@ impl Cart for NicoliniCart<'_> {
 
     fn show(&mut self) -> Result<()> {
         self.browser.reload()
+    }
+}
+
+/// Peruzzo keeps the cart with the account, so the user has to be signed in.
+pub struct PeruzzoCart<'a> {
+    browser: &'a mut Browser,
+}
+
+const PERUZZO: &str = "https://www.compreperuzzo.com.br/pelotas";
+/// The page with the cart. The steps of the checkout come after it.
+const PERUZZO_CART: &str = "https://www.compreperuzzo.com.br/pelotas/checkout/carrinho";
+
+/// Asks the store in the page. The script asks only for products, amounts and the ID of the address.
+fn peruzzo<T: DeserializeOwned>(browser: &mut Browser, body: &str) -> Result<T> {
+    ask(
+        browser,
+        &format!(
+            "const shop = async (query, variables) => {{
+                const answer = await json('/api/new-web/graphql', {{method: 'POST', headers: {{'Content-Type': 'application/json'}},
+                    body: JSON.stringify({{query, variables: {{storeId: '3', ...variables}}}})}})
+                if (answer.errors) throw Error(answer.errors[0].message)
+                return answer.data
+            }}
+            {body}"
+        ),
+    )
+}
+
+impl<'a> PeruzzoCart<'a> {
+    pub fn open(browser: &'a mut Browser) -> Result<Self> {
+        browser.go(PERUZZO)?;
+        // The page itself renews an old sign-in while it loads.
+        let signed_in = "location.host === 'www.compreperuzzo.com.br' && fetch('/api/new-web/graphql', {method: 'POST',
+            headers: {'Content-Type': 'application/json'}, body: JSON.stringify({variables: {storeId: '3'},
+            query: 'query Cart($storeId: ID!) { cart(storeId: $storeId) { quantityOfItems } }'})})
+            .then(answer => answer.json()).then(answer => !!answer.data?.cart)";
+        match browser.wait_for(signed_in, Duration::from_secs(10))? {
+            Some(_) => Ok(PeruzzoCart { browser }),
+            None => Err(Error::input(
+                "nobody is signed in to Peruzzo. Run: groceries login peruzzo",
+            )),
+        }
+    }
+
+    /// The delivery rule for the address of the account. None as `items` means any order.
+    pub fn delivery(&mut self, items: Option<Money>) -> Result<Delivery> {
+        let answer: Value = peruzzo(
+            self.browser,
+            "const {cart} = await shop('query Cart($storeId: ID!) { cart(storeId: $storeId) { deliveryAddress { id } } }')
+            let addressId = cart?.deliveryAddress?.id
+            if (!addressId) {
+                const {me} = await shop('query Me { me { addresses { id main } } }')
+                addressId = (me.addresses.find(address => address.main) ?? me.addresses[0])?.id
+            }
+            if (!addressId) throw Error('the account has no address. Add one on the website')
+            const {deliverySimulation} = await shop(`query DeliverySimulation($storeId: ID!, $addressId: ID!) {
+                deliverySimulation(storeId: $storeId, addressId: $addressId) { deliveries {
+                    minOrderPrice minValueForFreeDelivery standardPrice deliveryValues { from to price } } } }`, {addressId})
+            return deliverySimulation",
+        )?;
+        delivery::peruzzo(&answer, items)
+    }
+}
+
+impl Cart for PeruzzoCart<'_> {
+    fn amount(&self, item: &Item) -> i64 {
+        i64::from(item.packs) * item.weight()
+    }
+
+    fn read(&mut self) -> Result<HeldItems> {
+        let rows = peruzzo(
+            self.browser,
+            "const {cart} = await shop('query Cart($storeId: ID!) { cart(storeId: $storeId) { cartItems { quantity price product { id } } } }')
+            return (cart?.cartItems ?? []).map(item => ({sku: item.product.id, amount: Math.round(item.quantity * 1000), total: Math.round(item.price * item.quantity * 100)}))",
+        )?;
+        Ok(held(rows))
+    }
+
+    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
+        let data = json!({"productId": item.product.sku, "quantity": self.amount(item) as f64 / 1000.0, "storeId": "3"});
+        peruzzo::<bool>(
+            self.browser,
+            &format!(
+                "await shop(`mutation AddOrUpdateCartItem($data: AddOrUpdateCartItemInput!) {{
+                    addOrUpdateCartItem(data: $data) {{ cartItem {{ id }} }} }}`, {{data: {data}}})
+                return true"
+            ),
+        )?;
+        Ok(())
+    }
+
+    fn fee(&mut self, items: &[Item]) -> Result<Option<Money>> {
+        let order: Money = items.iter().map(|item| item.total).sum();
+        let delivery = self.delivery(Some(order))?;
+        Ok(delivery.cost(order))
+    }
+
+    fn show(&mut self) -> Result<()> {
+        self.browser.go(PERUZZO_CART)
     }
 }
 

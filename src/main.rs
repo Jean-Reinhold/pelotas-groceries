@@ -5,7 +5,7 @@ use groceries::{
     approval::FillState,
     browser::Browser,
     candidates::{self, Match},
-    carts::{GuanabaraCart, NicoliniCart, TreichelCart},
+    carts::{GuanabaraCart, NicoliniCart, PeruzzoCart, TreichelCart},
     catalog::Catalog,
     compare::{Comparison, Gap, Order, Plan},
     db::{Db, now},
@@ -1041,14 +1041,10 @@ fn fill_carts(db: &Db, wait: u64) -> Result<()> {
 }
 
 fn fill_cart(db: &Db, order: &Order, items: &[Item]) -> Result<String> {
-    if !order.store.can_fill() {
-        return Err(Error::input(
-            "the tool cannot fill this cart. Click the product names on the page, and add them on the website of the store",
-        ));
-    }
     let host = match order.store {
         StoreId::Treichel => "delivery.atacadotreichel.com.br",
         StoreId::Nicolini => "pelotas.supernicolini.com.br",
+        StoreId::Peruzzo => "www.compreperuzzo.com.br",
         _ => "smguanabaraonline.com.br",
     };
     let mut browser = open_browser(Some(host))?;
@@ -1063,6 +1059,7 @@ fn fill_and_show(db: &Db, browser: &mut Browser, order: &Order, items: &[Item]) 
     let mut cart: Box<dyn Cart + '_> = match order.store {
         StoreId::Treichel => Box::new(TreichelCart::open(browser, http, db.cep()?)?),
         StoreId::Nicolini => Box::new(NicoliniCart::open(browser, db.neighbourhood()?)?),
+        StoreId::Peruzzo => Box::new(PeruzzoCart::open(browser)?),
         branch => Box::new(GuanabaraCart::open(browser, branch)?),
     };
     let mut message = fill::fill(cart.as_mut(), items)?;
