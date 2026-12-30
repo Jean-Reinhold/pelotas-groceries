@@ -7,45 +7,60 @@ use crate::{product::Product, size::Content, text::fold};
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// Kinds that exclude each other. The first word is the name of the kind, the others are its spellings.
-const KINDS: [&[&[&str]]; 3] = [
+/// A kind of product: its English name for messages, and its spellings in the names of the stores.
+type Kind = (&'static str, &'static [&'static str]);
+
+/// Kinds that exclude each other.
+const KINDS: [&[Kind]; 3] = [
     &[
-        &["folha simples", "fs"],
-        &["folha dupla", "fd", "fl dupla"],
-        &["folha tripla", "ft", "fl tripla"],
+        ("1-ply", &["folha simples", "fs"]),
+        ("2-ply", &["folha dupla", "fd", "fl dupla"]),
+        ("3-ply", &["folha tripla", "ft", "fl tripla"]),
     ],
     &[
-        &["semidesnatado", "semi desnatado", "semi desn"],
-        &["desnatado", "desn"],
-        &["integral", "int"],
-        &["parboilizado", "parboiliizado", "parb"],
-        &["branco", "bco", "branca"],
+        (
+            "semi-skimmed",
+            &["semidesnatado", "semi desnatado", "semi desn"],
+        ),
+        ("skimmed", &["desnatado", "desn"]),
+        ("whole", &["integral", "int"]),
+        ("parboiled", &["parboilizado", "parboiliizado", "parb"]),
+        ("white", &["branco", "bco", "branca"]),
     ],
-    &[&["com gas", "c gas"], &["sem gas", "s gas"]],
+    &[
+        ("sparkling", &["com gas", "c gas"]),
+        ("still", &["sem gas", "s gas"]),
+    ],
 ];
 
 /// Kinds that a user names when they want them. A product with one needs a line with the same one.
-const SPECIAL: [&[&str]; 7] = [
-    &[
-        "zero lactose",
-        "sem lactose",
-        "zr lactose",
-        "z lact",
-        "s lactose",
-    ],
-    &["diet", "zero acucar", "sem acucar"],
-    &["light"],
-    &["descafeinado"],
-    &[
-        "para caes",
-        "p caes",
-        "para cao",
-        "racao",
-        "para gatos",
-        "p gatos",
-    ],
-    &["organico", "organica"],
-    &["leite em po", "leite po"],
+const SPECIAL: [Kind; 7] = [
+    (
+        "lactose-free",
+        &[
+            "zero lactose",
+            "sem lactose",
+            "zr lactose",
+            "z lact",
+            "s lactose",
+        ],
+    ),
+    ("sugar-free", &["diet", "zero acucar", "sem acucar"]),
+    ("light", &["light"]),
+    ("decaffeinated", &["descafeinado"]),
+    (
+        "for pets",
+        &[
+            "para caes",
+            "p caes",
+            "para cao",
+            "racao",
+            "para gatos",
+            "p gatos",
+        ],
+    ),
+    ("organic", &["organico", "organica"]),
+    ("milk powder", &["leite em po", "leite po"]),
 ];
 
 static METERS: LazyLock<Regex> = LazyLock::new(|| {
@@ -106,8 +121,8 @@ pub fn differences(line: &str, quantity: u32, product: &Product, packs: u32) -> 
         let kind = |text: &str| {
             kinds
                 .iter()
-                .find(|spellings| has(text, spellings))
-                .map(|spellings| spellings[0])
+                .find(|(_, spellings)| has(text, spellings))
+                .map(|(label, _)| *label)
         };
         if let (Some(need), Some(got)) = (kind(&line), kind(&name))
             && need != got
@@ -115,15 +130,13 @@ pub fn differences(line: &str, quantity: u32, product: &Product, packs: u32) -> 
             found.push(format!("the line needs {need}, this is {got}"));
         }
     }
-    for spellings in SPECIAL {
+    for (label, spellings) in SPECIAL {
         match (has(&line, spellings), has(&name, spellings)) {
             (false, true) => found.push(format!(
-                "this is \"{}\", and the line does not ask for that",
-                spellings[0]
+                "this is {label}, and the line does not ask for that"
             )),
             (true, false) => found.push(format!(
-                "the line needs \"{}\", and the product name does not say it",
-                spellings[0]
+                "the line needs {label}, and the product name does not say it"
             )),
             _ => {}
         }
@@ -191,37 +204,37 @@ mod tests {
                 2,
                 "CAFE MELITTA 250G",
                 2,
-                "needs 1 kg, this is 0,5 kg",
+                "needs 1 kg, this is 0.5 kg",
             ),
             (
                 "leite integral 1l",
                 1,
                 "LEITE LV TIROL INTEGRAL ZR LACTOSE 1L",
                 1,
-                "zero lactose",
+                "lactose-free",
             ),
             (
                 "leite integral 1l",
                 1,
                 "Leite Elegê Desnatado 1l",
                 1,
-                "needs integral, this is desnatado",
+                "needs whole, this is skimmed",
             ),
             (
                 "leite integral 1l",
                 1,
                 "Leite Elegê Semi Desnatado 1l",
                 1,
-                "this is semidesnatado",
+                "this is semi-skimmed",
             ),
             (
                 "arroz branco 5kg",
                 1,
                 "ARROZ GRINGO PARB T1 5KG",
                 1,
-                "this is parboilizado",
+                "this is parboiled",
             ),
-            ("arroz 5kg", 1, "ARROZ PARA CÃES FIFI 5KG", 1, "para caes"),
+            ("arroz 5kg", 1, "ARROZ PARA CÃES FIFI 5KG", 1, "for pets"),
             (
                 "papel higiênico folha dupla 30m 12 rolos",
                 1,
@@ -234,21 +247,21 @@ mod tests {
                 1,
                 "PAPEL HIG FD 12 ROLOS",
                 1,
-                "needs folha tripla",
+                "needs 3-ply",
             ),
             (
                 "leite integral 380g",
                 1,
                 "LEITE PO NINHO INTEGRAL 380G",
                 1,
-                "leite em po",
+                "milk powder",
             ),
             (
                 "água sem gás 500ml",
                 1,
                 "AGUA COM GAS 500ML",
                 1,
-                "needs sem gas",
+                "needs still",
             ),
             (
                 "leite 1l",
