@@ -59,6 +59,7 @@ legend { margin-bottom: 8px; }
 .option .total { font-variant-numeric: tabular-nums; }
 .option:has(:checked) { font-weight: 700; }
 .option small { grid-column: 2 / -1; font-size: 13px; font-weight: 400; }
+.minimum { padding: 10px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
 summary { padding: 10px 0; cursor: pointer; }
 #fees { margin-top: 24px; }
 #fees h2 { font-size: 15px; }

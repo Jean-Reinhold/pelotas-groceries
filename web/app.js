@@ -79,7 +79,10 @@ function options(plan) {
   // The cheapest two, and each store alone.
   const main = data.plans.filter((other, i) => i < 2 || other.orders.length === 1)
   const rest = data.plans.filter(other => !main.includes(other))
-  $('best').replaceChildren(...main.map(option))
+  // Say why a store is not in the list.
+  const small = Object.keys(data.names).filter(store => data.deliveries[store]?.minimum && !main.some(other => key(other) === store) && data.lines.some(line => data.costs[line.id]?.[store] != null))
+  $('best').replaceChildren(...main.map(option),
+    ...small.map(store => el('p', {className: 'muted minimum', textContent: `${data.names[store]} alone needs an order of at least ${money(data.deliveries[store].minimum)}.`})))
   $('more').hidden = !rest.length
   $('more').firstElementChild.textContent = `${count(rest.length, 'more combination')}`
   $('more').lastElementChild.replaceChildren(...rest.map(option))
