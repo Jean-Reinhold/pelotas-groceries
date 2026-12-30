@@ -1,10 +1,10 @@
 # pelotas-groceries
 
-Tell your coding agent what you need. It finds the products at five online supermarket branches in Pelotas, Brazil, works out where the whole list costs least with delivery, and fills the carts that you approve. You pay on the website of each store.
+Tell your coding agent what you need. It finds the products at six online supermarket branches in Pelotas, Brazil, works out where the whole list costs least with delivery, and fills the carts that you approve. You pay on the website of each store.
 
 ![The comparison page: one row per item with a photo and a price for each store, and the cheapest plan on the right](docs/page.png)
 
-It compares [Treichel](https://delivery.atacadotreichel.com.br), [Guanabara](https://smguanabaraonline.com.br) (Dom Pedro and D. Almeida), [Nicolini](https://pelotas.supernicolini.com.br) and [Peruzzo](https://www.compreperuzzo.com.br/pelotas).
+It compares [Treichel](https://delivery.atacadotreichel.com.br), [Guanabara](https://smguanabaraonline.com.br) (Dom Pedro and D. Almeida), [Nicolini](https://pelotas.supernicolini.com.br), [Peruzzo](https://www.compreperuzzo.com.br/pelotas) and [Stok Center](https://www.stokonline.com.br).
 
 **It cannot place an order.** This is a personal project. The stores did not make it and do not support it.
 
@@ -18,7 +18,7 @@ It compares [Treichel](https://delivery.atacadotreichel.com.br), [Guanabara](htt
 
 ## Install
 
-You need Rust 1.89 or later, and Google Chrome for Guanabara and for filling carts.
+You need Rust 1.89 or later, and Google Chrome for Guanabara, Stok Center and for filling carts.
 
 ```bash
 git clone https://github.com/Jean-Reinhold/pelotas-groceries.git
@@ -39,7 +39,7 @@ Then run the setup in your own terminal:
 groceries setup
 ```
 
-It asks for your postal code and neighbourhood, lets you sign in to the stores, and downloads the catalogues. The first download takes about six minutes.
+It asks for your postal code and neighbourhood, lets you sign in to the stores, and downloads the catalogues. The first download takes about seven minutes.
 
 ## What each store can do
 
@@ -49,6 +49,7 @@ It asks for your postal code and neighbourhood, lets you sign in to the stores, 
 | Guanabara | Live, in Chrome | You enter it, or the tool assumes one | Yes |
 | Nicolini | Catalogue | Read for your neighbourhood | Yes |
 | Peruzzo | Catalogue | Read for the address of your account | Yes, after you sign in |
+| Stok Center | Catalogue, read in Chrome | You enter it, or the tool assumes one | Not yet |
 
 ## Your data
 

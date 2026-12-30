@@ -18,6 +18,7 @@ flowchart LR
 Each store has its own adapter in [src/store](../src/store), because each shop runs on another platform. An adapter turns the products into one form: a price for one unit in the cart, the content of a pack, the barcode and the largest quantity.
 
 - Treichel, Nicolini and Peruzzo have a full catalogue. The tool waits 0.75 seconds between requests to a store, and stops when a store refuses a request.
+- Stok Center answers only to a browser, so the tool reads its catalogue in the Chrome window. The tool counts the price of one unit there, and not the discounts that start at 2 or 3 units.
 - Guanabara publishes a list of its products without prices. Its search answers only to a browser, so the tool opens a visible Chrome window with its own profile. It forgets these prices after a day.
 
 A catalogue can be a week old. `groceries refresh` reads only the chosen products again, so it takes seconds. The page and the comparison warn about a price that is older than a day.
