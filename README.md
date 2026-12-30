@@ -46,14 +46,14 @@ It asks for your postal code and neighbourhood, lets you sign in to the stores, 
 | Store | Prices | Delivery fee | Fill the cart |
 |---|---|---|---|
 | Treichel | Catalogue | Read for your postal code | Yes |
-| Guanabara | Live, in Chrome | You enter it, or the tool assumes one | Yes |
+| Guanabara | Live, in Chrome | Read for the address of your account after you sign in, or assumed | Yes |
 | Nicolini | Catalogue | Read for your neighbourhood | Yes |
 | Peruzzo | Catalogue | Read for the address of your account | Yes, after you sign in |
 | Stok Center | Catalogue, read in Chrome | Read for the address of your account | Yes, after you sign in |
 
 ## Your data
 
-Your list, your postal code and your store sign-ins stay in `~/.local/share/groceries`, which only your user can read. You type passwords only on the pages of the stores. Treichel gets your postal code to calculate the fee.
+Your list, your postal code and your store sign-ins stay in `~/.local/share/groceries`, which only your user can read. You type passwords only on the pages of the stores. A sign-in stays in the Chrome profile in that folder, so you sign in once. To remove all sign-ins, delete the `chrome` folder there. Treichel gets your postal code to calculate the fee.
 
 ## Documentation
 

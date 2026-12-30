@@ -7,7 +7,7 @@ Your agent runs these commands, and you can run them too. `groceries help COMMAN
 ```bash
 groceries setup            # your area and your sign-ins. Run it in your own terminal
 groceries setup --check    # which stores have a sign-in
-groceries login peruzzo    # sign in on the page of the store, and read your delivery fee. Also stok-center
+groceries login peruzzo    # sign in on the page of the store, and read your delivery fee. Also stok-center and guanabara-d-almeida
 groceries sync             # download catalogues that are older than 7 days
 groceries stores           # products and age of each catalogue
 ```

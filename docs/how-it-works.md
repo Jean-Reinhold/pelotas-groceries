@@ -45,9 +45,19 @@ An approval holds the exact orders. When a price, a product, a quantity or a fee
 
 ## The carts
 
-`groceries fill` reads the cart, changes only the approved products, reads the cart again, and compares every product. It reports a failure when something differs, and it never repeats a change by itself. At Guanabara it clicks the buttons of the shop. At Peruzzo and Stok Center it uses your sign-in, and takes from the shop only products, amounts, the delivery fee and time, and the ID of your address. It never saves or shows your name, your address or your contact details.
+`groceries fill` reads the cart, changes only the approved products, reads the cart again, and compares every product. It reports a failure when something differs, and it never repeats a change by itself. At Guanabara it clicks the buttons of the shop, and reads the cart from your account when you are signed in. At Guanabara, Peruzzo and Stok Center it uses your sign-in, and takes from the shop only products, amounts, the delivery fee and time, and the ID of your address. It never saves or shows your name, your address or your contact details.
 
-[spec/Cart.tla](../spec/Cart.tla) models this for Treichel, whose store has no safe way to change a cart that somebody else changes at the same moment. TLC checks every order of events in small carts:
+## The sign-ins
+
+The tool has its own Chrome profile, and Chrome keeps your sign-ins there. `groceries login` can also copy a sign-in from another Chrome that programs can control. The copy goes from one Chrome to the other. The tool never prints it or writes it to another file.
+
+- Peruzzo gives an access token for about a day. The tool renews it with the request that the page of the store uses. Without any use for 30 days, you sign in again.
+- Guanabara gives one for 30 days, and its page renews it.
+- Stok Center gives one without an end date.
+
+## The model of the cart
+
+[spec/Cart.tla](../spec/Cart.tla) models a fill at Treichel, whose store has no safe way to change a cart that somebody else changes at the same moment. TLC checks every order of events in small carts:
 
 - Adding never changes another product.
 - A run that changed another product never reports success.
