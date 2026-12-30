@@ -76,11 +76,19 @@ function quantity(line) {
   return el('div', {className: 'quantity'}, el('div', {className: 'stepper'}, step('\u2212', -1, 'less'), input, step('+', 1, 'more')), remove)
 }
 
+// The time when the tool read the oldest price that the page shows.
+function age() {
+  const times = data.lines.flatMap(line => Object.values(line.choices)).filter(choice => choice.product?.price != null).map(choice => choice.read_at * 1000)
+  if (!times.length) return ''
+  const oldest = Math.min(...times), old = Date.now() - oldest > 24 * 3600 * 1000
+  return old ? ` Some prices are from ${dayTime(oldest)}. Ask the agent to refresh them.` : ` Prices read since ${dayTime(oldest)}.`
+}
+
 function items(plan) {
   const stores = Object.keys(data.names).filter(store => data.lines.some(line => line.choices[store]))
   document.body.style.setProperty('--stores', stores.length)
   $('hint').textContent = data.approved ? 'You approved the products with a yellow price.'
-    : 'You buy the products with a yellow price. Click another photo to buy that item there.'
+    : `You buy the products with a yellow price. Click another photo to buy that item there.${age()}`
   $('heads').replaceChildren(el('span', {textContent: count(data.lines.length, 'item')}),
     el('div', {className: 'stores'}, ...stores.map(store => el('span', {}, data.names[store],
       !data.deliveries[store] ? el('small', {textContent: 'Delivery fee missing'}) : data.deliveries[store].assumed ? el('small', {textContent: 'Fee assumed'}) : null))))
