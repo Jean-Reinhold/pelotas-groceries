@@ -25,10 +25,11 @@ groceries setup --check
 - If a catalogue is missing or older than 7 days, run `groceries sync`. All stores take about six minutes, so run it in the background.
 - If the delivery area is missing, ask the user to run `groceries setup`.
 
-Peruzzo needs a sign-in to tell its fee and to fill its cart. Guanabara and the others fill a cart without one.
+Peruzzo and Stok Center need a sign-in to tell their fee and to fill their cart. Guanabara and the others fill a cart without one.
 
 ```bash
 groceries login peruzzo
+groceries login stok-center
 ```
 
 This opens the login page in the Chrome window of the tool, and waits 15 minutes. Tell the user before you run it. It ends by itself after the sign-in, and saves the fee for the address of the account.
@@ -61,7 +62,7 @@ groceries choose 1 treichel:12921 nicolini:1003923 peruzzo:15938 stok-center:195
 `find` returns more than you need. You make the decision:
 
 - `MATCH` is `all` when the name has every word, `barcode` when the barcode equals that of such a product, and `some` for a partial match. Stores shorten names, so a `some` can be the right product: `PAPEL HIG DOBLE FD 30MT 12U` is 2-ply toilet paper with 12 rolls of 30 m.
-- `CLUB` is the price for club members. Guanabara gives it to everybody online. Nicolini, Peruzzo and Stok Center give it to members, so ask the user once about these clubs and run `groceries club nicolini peruzzo stok-center` with the right ones. The Peruzzo sign-in sets its club.
+- `CLUB` is the price for club members. Guanabara gives it to everybody online. Nicolini, Peruzzo and Stok Center give it to members, so ask the user once about these clubs and run `groceries club nicolini peruzzo stok-center` with the right ones. The sign-in at Peruzzo or Stok Center sets the club of that store.
 - A club price can have a limit per customer, for example 3 units. The comparison counts the rest at the normal price.
 - `COMPARE` is the price per kilogram, liter or piece that the user pays, with the club price where it applies.
 - Guanabara shows prices only in a browser, so `find` opens a Chrome window. A product without a price is not on sale today.
@@ -95,7 +96,7 @@ groceries fill --wait 10
 This waits up to 10 minutes for the approval, and then fills one cart per store in the Chrome window. It keeps products that were in a cart before.
 
 - Read every message. Tell the user about a new price, another delivery fee, or products from before.
-- The tool cannot fill the cart of Stok Center yet. The page says so before the approval, and the product names there open the products.
+- Stok Center refuses more units than an offer allows. The comparison then shows the line as missing at that store.
 - Stok Center has discounts that start at 2 or 3 units. The comparison does not count them, so mention them when the user buys several.
 - If a store fails, the others still work. Correct the choice at that store and let the user approve again.
 - If the user approves another plan after a cart was filled, the first cart keeps its products. Tell the user to empty it or to leave it unpaid.
