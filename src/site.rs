@@ -83,6 +83,7 @@ pub fn data(db: &Db) -> Result<Value> {
             .map(|plan| plan.orders.iter().map(|o| o.store).collect::<Vec<_>>())
     );
     data["fills"] = json!(db.fills()?);
+    data["arrivals"] = json!(db.arrivals()?);
     if empty {
         data["message"] = "No store accepts this list yet. Products are missing, or the order is below the minimum.".into();
     }
@@ -102,9 +103,12 @@ fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
         store: Option<StoreId>,
     }
     #[derive(Deserialize)]
-    struct Fee {
+    struct Change {
         store: StoreId,
         fee: String,
+        /// Local time, or empty when unknown.
+        #[serde(default)]
+        arrives: String,
     }
     fn read<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T> {
         serde_json::from_str(text).map_err(|e| Error::input(e.to_string()))
@@ -118,15 +122,18 @@ fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
             let pick: Pick = read(text)?;
             db.pick(pick.line, pick.store)
         }
-        "/fee" => {
-            let wanted: Fee = read(text)?;
+        "/delivery" => {
+            let wanted: Change = read(text)?;
             let fee = Money::parse(&wanted.fee)
-                .ok_or_else(|| Error::input("Enter an amount such as 9.90."))?;
+                .ok_or_else(|| Error::input("Enter a fee such as 9.90."))?;
+            db.set_arrival(wanted.store, &wanted.arrives)?;
+            // The page changes only the fee. The other rules of the store stay.
+            let known = db.deliveries()?.get(&wanted.store).copied();
             db.set_delivery(
                 wanted.store,
                 &Delivery {
                     fee,
-                    ..delivery::published(wanted.store)
+                    ..known.unwrap_or_else(|| delivery::published(wanted.store))
                 },
             )
         }
@@ -200,7 +207,10 @@ impl Site {
                 (403, "forbidden".into())
             };
         } else if method == Method::Post
-            && matches!(path.as_str(), "/approve" | "/revoke" | "/pick" | "/fee")
+            && matches!(
+                path.as_str(),
+                "/approve" | "/revoke" | "/pick" | "/delivery"
+            )
         {
             // A form of another website cannot send this origin together with JSON.
             let own = value("Origin")
@@ -343,13 +353,17 @@ mod tests {
         let line = db.add_line("leite 1l", 1).unwrap();
         decide(
             &db,
-            "/fee",
-            r#"{"store":"guanabara-dom-pedro","fee":"12,90"}"#,
+            "/delivery",
+            r#"{"store":"guanabara-dom-pedro","fee":"12,90","arrives":"2026-12-31T18:00"}"#,
         )
         .unwrap();
         let saved = db.deliveries().unwrap()[&StoreId::GuanabaraDomPedro];
         assert_eq!((saved.fee, saved.minimum), (Money(1290), Money(5000)));
-        assert!(decide(&db, "/fee", r#"{"store":"peruzzo","fee":"free"}"#).is_err());
+        assert_eq!(
+            db.arrivals().unwrap()[&StoreId::GuanabaraDomPedro],
+            "2026-12-31T18:00"
+        );
+        assert!(decide(&db, "/delivery", r#"{"store":"peruzzo","fee":"free"}"#).is_err());
 
         decide(
             &db,
