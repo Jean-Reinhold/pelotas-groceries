@@ -2,13 +2,16 @@
 
 use clap::{Parser, Subcommand};
 use groceries::{
+    approval::FillState,
     browser::Browser,
     candidates::{self, Match},
+    carts::{GuanabaraCart, NicoliniCart, TreichelCart},
     catalog::Catalog,
-    compare::{Comparison, Gap, Plan},
+    compare::{Comparison, Gap, Order, Plan},
     db::Db,
     delivery,
     error::{Error, Result},
+    fill::{self, Cart, Item},
     http::Client,
     money::Money,
     optimize::Delivery,
@@ -38,7 +41,7 @@ use std::{
     path::PathBuf,
     process::{self, ExitCode, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// `sync` without a store downloads only catalogues that are older than this. Carts use prices that the tool reads again.
@@ -154,6 +157,12 @@ enum Command {
         /// Only show which stores you are signed in to
         #[arg(long)]
         check: bool,
+    },
+    /// Fill the carts of the plan that you approved on the page. You check each cart and pay yourself
+    Fill {
+        /// Wait this many minutes for the approval
+        #[arg(long, value_name = "MINUTES", default_value_t = 0)]
+        wait: u64,
     },
 }
 
@@ -834,6 +843,88 @@ fn run_setup(db: &Db, check: bool) -> Result<()> {
     address(db, None, None)
 }
 
+fn fill_carts(db: &Db, wait: u64) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(wait * 60);
+    let plan = loop {
+        if let Some(plan) = db.approved()? {
+            break plan;
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::input(
+                "the user approved no plan. Run groceries open, and ask the user to click the button on the page",
+            ));
+        }
+        thread::sleep(Duration::from_secs(1));
+    };
+    let lines = db.lines()?;
+    let product = |id: i64, store: StoreId| {
+        lines
+            .iter()
+            .find(|line| line.id == id)?
+            .choices
+            .get(&store)?
+            .product
+            .clone()
+    };
+    let mut failed = 0;
+    // One store that fails does not stop the others.
+    for order in &plan.orders {
+        db.set_fill(order.store, FillState::Filling, "")?;
+        let result = fill::items(order, product).and_then(|items| fill_cart(db, order, &items));
+        match result {
+            Ok(message) => {
+                println!("{}: {message}", order.store);
+                db.set_fill(order.store, FillState::Done, &message)?;
+            }
+            Err(error) => {
+                failed += 1;
+                eprintln!("{}: {error}", order.store);
+                db.set_fill(order.store, FillState::Failed, &error.to_string())?;
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(Error::data(format!(
+            "{failed} of {} carts are not ready",
+            plan.orders.len()
+        )));
+    }
+    println!("Every cart is open in the Chrome window. Nothing is ordered until the user pays.");
+    Ok(())
+}
+
+fn fill_cart(db: &Db, order: &Order, items: &[Item]) -> Result<String> {
+    if order.store == StoreId::Peruzzo {
+        return Err(Error::input(
+            "this version cannot fill the cart of Peruzzo. Add the products on its website",
+        ));
+    }
+    let mut browser = Browser::open(&data_folder()?.join("chrome"))?;
+    let result = fill_and_show(db, &mut browser, order, items);
+    // The user goes on in this window. After a failure, the user can see what happened.
+    browser.leave_open();
+    result
+}
+
+fn fill_and_show(db: &Db, browser: &mut Browser, order: &Order, items: &[Item]) -> Result<String> {
+    let http = Client::new(Duration::from_millis(750));
+    let mut cart: Box<dyn Cart + '_> = match order.store {
+        StoreId::Treichel => Box::new(TreichelCart::open(browser, http, db.cep()?)?),
+        StoreId::Nicolini => Box::new(NicoliniCart::open(browser, db.neighbourhood()?)?),
+        branch => Box::new(GuanabaraCart::open(browser, branch)?),
+    };
+    let mut message = fill::fill(cart.as_mut(), items)?;
+    match (cart.fee(items), order.delivery) {
+        (Ok(Some(now)), Some(planned)) if now != planned => {
+            message += &format!(" Delivery costs {now} for this cart, not {planned}.");
+        }
+        (Ok(Some(_)), _) => {}
+        _ => message += " Check the delivery fee before you pay.",
+    }
+    cart.show()?;
+    Ok(message)
+}
+
 fn run(cli: Cli) -> Result<()> {
     let folder = data_folder()?;
     fs::create_dir_all(&folder)?;
@@ -926,6 +1017,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Serve => serve(&db),
         Command::Setup { check } => run_setup(&db, check),
+        Command::Fill { wait } => fill_carts(&db, wait),
     }
 }
 
