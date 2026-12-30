@@ -179,4 +179,28 @@ mod tests {
         assert_eq!(coffee.unit_price(), Some(Money(4378)));
         assert_eq!(coffee.url, "https://www.amazon.com.br/dp/B0182A2A0M");
     }
+
+    #[test]
+    fn refuses_other_sellers_and_shippers() {
+        let offer = |merchant: &str, shipper: &str, price: &str| {
+            check_offer(&serde_json::json!({"merchant": merchant, "shipper": shipper, "price": price, "name": "Café 500g"}).to_string())
+        };
+        assert_eq!(
+            offer(AMAZON, "Enviado / Vendido Amazon.com.br", "R$21,89").unwrap(),
+            ("Café 500g".into(), Money(2189))
+        );
+        for (merchant, shipper) in [
+            ("A2OTHER", "Enviado / Vendido Loja do Zé"),
+            ("A2OTHER", "Enviado Amazon.com.br Vendido Loja do Zé"),
+            (AMAZON, "Enviado Loja do Zé Vendido Amazon.com.br"),
+            (AMAZON, ""),
+            ("", "Enviado / Vendido Amazon.com.br"),
+        ] {
+            assert!(
+                offer(merchant, shipper, "R$21,89").is_err(),
+                "{merchant} {shipper}"
+            );
+        }
+        assert!(offer(AMAZON, "Enviado / Vendido Amazon.com.br", "").is_err());
+    }
 }
