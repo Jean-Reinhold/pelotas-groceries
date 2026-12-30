@@ -1,44 +1,56 @@
 # Commands
 
-Your agent uses the `treichel` command, and you can use it too. `treichel help` lists every option.
+Your agent runs these commands, and you can run them too. `groceries help COMMAND` lists every option.
 
-## Search and cart
-
-```bash
-treichel search "café torrado 500g" "leite integral 1l" ovos
-treichel search --sort value "papel higiênico"
-treichel search --department Carnes --max 40 costela
-treichel offers --department Bebidas
-treichel show 4442
-
-treichel cart
-treichel add 4442:2 6143
-treichel set 4442:1
-treichel remove 6143
-treichel open
-
-treichel departments
-treichel catalog --department Hortifruti ./treichel-hortifruti
-```
-
-Each search term gets its own results, so quote a term that has several words. `COMPARE` is the price per kg, liter or unit, which the tool calculates from the size in the product name. `--sort value` puts the lowest one first.
-
-When no product has all the words, `search` shows products that have some of them, and says so.
-
-Put `--json` before `search` or a cart command to get JSON.
-
-Quantities count packages. The store prices weighed products per kilogram, but the cart counts packages of an approximate weight.
-
-`catalog` writes `catalog.csv`, `catalog.jsonl` and `metadata.json`. It waits 0.75 seconds between requests, so the full catalogue takes about ten minutes. It stops if the store denies access or limits the rate. Exit status 2 means that some products are missing, and `metadata.json` shows where.
-
-Prices and availability can change before checkout, and they can depend on your address.
-
-## Use the SDK in a script
+## Set up
 
 ```bash
-source /path/to/treichel-skills/lib/treichel.sh
-treichel_search "leite integral" 10 value | jq -r '.items[0].sku'
-treichel_add 4442:2 | jq .items_total
+groceries setup            # your area and your sign-ins. Run it in your own terminal
+groceries setup --check    # which stores have a sign-in
+groceries sync             # download catalogues that are older than 7 days
+groceries stores           # products and age of each catalogue
 ```
 
-Each function in [lib/treichel.sh](../lib/treichel.sh) prints JSON and returns a nonzero status on failure.
+## Write the list
+
+```bash
+groceries add "leite integral 1l:12=Whole milk, 1 L" "arroz branco 5kg:2"
+groceries cart
+groceries set 1:6
+groceries remove 2
+groceries clear
+```
+
+A line has the form `NAME:QUANTITY=LABEL`. The search needs the Portuguese name. The page shows the label.
+
+## Choose products
+
+```bash
+groceries find --limit 5 "leite integral 1l"
+groceries find --offline --store nicolini "arroz 5kg"
+groceries choose 1 treichel:12921 nicolini:1003923x12 peruzzo:none
+groceries choose 1 treichel:4681 --accept "The user prefers this brand"
+```
+
+Without `xPACKS`, the number of packs is the quantity of the line.
+
+## Set the delivery
+
+```bash
+groceries address --cep 96010-300 --neighbourhood Centro
+groceries delivery peruzzo 9.90 --minimum 50 --arrives 2027-01-04T17:00
+groceries club nicolini
+```
+
+`club` makes the comparison use the member prices of that store.
+
+## Compare and fill
+
+```bash
+groceries compare --all
+groceries open             # the page in your browser
+groceries fill --wait 10   # fill the approved plan. Waits 10 minutes for the approval
+groceries close
+```
+
+`cart`, `find` and `compare` print JSON with `--json`. A command that fails exits with a nonzero status.
