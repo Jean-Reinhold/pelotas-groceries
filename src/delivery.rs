@@ -167,6 +167,55 @@ pub fn nicolini_fee(cart: &Value, neighbourhood: &str) -> Result<Money> {
     }
 }
 
+/// Reads the fee of Peruzzo for the address of the account. `items` is the value of the order.
+/// Without an order, takes the highest fee that an order can have.
+pub fn peruzzo(answer: &Value, items: Option<Money>) -> Result<Delivery> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Service {
+        min_order_price: Option<f64>,
+        min_value_for_free_delivery: Option<f64>,
+        standard_price: Option<f64>,
+        #[serde(default)]
+        delivery_values: Vec<Step>,
+    }
+    /// The fee for orders in a range of values.
+    #[derive(Deserialize)]
+    struct Step {
+        from: f64,
+        to: f64,
+        price: f64,
+    }
+    let services: Vec<Service> = serde_json::from_value(answer["deliveries"].clone())
+        .map_err(|e| Error::data(format!("cannot read the delivery fee of Peruzzo: {e}")))?;
+    let money = |value: Option<f64>| Money::from_reais(value.unwrap_or(0.0));
+    services
+        .into_iter()
+        .map(|service| {
+            let minimum = money(service.min_order_price);
+            let applies = |step: &&Step| match items {
+                Some(items) => {
+                    (Money::from_reais(step.from)..=Money::from_reais(step.to)).contains(&items)
+                }
+                None => Money::from_reais(step.to) >= minimum,
+            };
+            let steps = service
+                .delivery_values
+                .iter()
+                .filter(applies)
+                .map(|step| Money::from_reais(step.price));
+            Delivery {
+                fee: steps.max().unwrap_or(money(service.standard_price)),
+                minimum,
+                free_from: Some(money(service.min_value_for_free_delivery))
+                    .filter(|free| *free > Money::ZERO),
+                assumed: false,
+            }
+        })
+        .min_by_key(|delivery| delivery.fee)
+        .ok_or_else(|| Error::data("Peruzzo does not deliver to the address of the account"))
+}
+
 /// "Bairro PORTO. Valor entrega" gives "porto".
 fn area(name: &str) -> String {
     let name = name
@@ -262,5 +311,28 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("balsa, porto, tres vendas"), "{error}");
+    }
+
+    #[test]
+    fn reads_the_fee_of_peruzzo_for_the_value_of_an_order() {
+        let answer = json!({"deliveries": [{"id": "1", "minOrderPrice": 100, "minValueForFreeDelivery": 0, "standardPrice": 0,
+            "deliveryValues": [{"from": 0, "to": 99.99, "price": 25}, {"from": 100, "to": 199.99, "price": 15.5}, {"from": 200, "to": 999999.99, "price": 8}]}]});
+        let fee = |items| peruzzo(&answer, items).unwrap().fee;
+        // The step for small orders does not count, because the store refuses them.
+        assert_eq!(fee(None), Money(1550));
+        assert_eq!(
+            (fee(Some(Money(10000))), fee(Some(Money(20000)))),
+            (Money(1550), Money(800))
+        );
+        let rule = peruzzo(&answer, None).unwrap();
+        assert_eq!((rule.minimum, rule.free_from), (Money(10000), None));
+
+        let plain = json!({"deliveries": [{"minOrderPrice": null, "minValueForFreeDelivery": 300, "standardPrice": 12}]});
+        let rule = peruzzo(&plain, None).unwrap();
+        assert_eq!(
+            (rule.fee, rule.free_from),
+            (Money(1200), Some(Money(30000)))
+        );
+        assert!(peruzzo(&json!({"deliveries": []}), None).is_err());
     }
 }
