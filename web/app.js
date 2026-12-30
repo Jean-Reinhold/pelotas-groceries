@@ -25,6 +25,13 @@ const readable = name => together(/[a-zà-ú]/.test(name.replace(/\d+[a-z]+/g, '
 const without = plan => list(plan.missing.map(id => title(data.lines.find(line => line.id === id))))
 const current = () => data.plans.find(plan => key(plan) === chosen) ?? data.plans[0]
 
+// Arrival times are local, such as "2026-12-31T12:00", so texts compare like times. A past time says nothing.
+const pad = number => String(number).padStart(2, '0')
+const nowText = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}` }
+const arrival = store => (data.arrivals[store] > nowText() ? data.arrivals[store] : null)
+const arrives = plan => plan.orders.map(order => arrival(order.store)).reduce((last, time) => (last && time ? (time > last ? time : last) : null))
+const dayTime = time => new Date(time).toLocaleString('en-GB', {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})
+
 function offer(line, store, plan) {
   const name = el('span', {className: 'store', textContent: data.names[store]})
   const choice = line.choices[store], cost = data.costs[line.id]?.[store]
@@ -68,10 +75,13 @@ function option(plan) {
   const best = data.plans[0], more = plan.total - best.total
   const input = el('input', {type: 'radio', name: 'plan', id: `plan-${key(plan)}`, checked: plan === current()})
   input.onchange = () => { chosen = key(plan); render() }
+  const time = arrives(plan)
+  const first = data.plans.filter(other => !other.missing.length).map(arrives).filter(Boolean).sort()[0]
   const text = plan.missing.length ? `Without ${without(plan)}` : plan === best ? 'Cheapest' : more ? `${money(more)} more` : 'Same price'
   return el('label', {className: 'option'}, input, el('span', {textContent: storesOf(plan)}),
     el('span', {className: 'total', textContent: money(plan.total)}),
-    el('small', {className: plan.missing.length ? 'alert' : 'muted', textContent: text}))
+    el('small', {className: plan.missing.length ? 'alert' : 'muted', textContent: text}),
+    el('small', {className: 'muted', textContent: time ? `Arrives by ${dayTime(time)}${!plan.missing.length && time === first ? ', the fastest' : ''}` : 'Arrival time unknown'}))
 }
 
 function options(plan) {
@@ -89,16 +99,19 @@ function options(plan) {
   if (rest.includes(plan)) $('more').open = true
 }
 
-function fees() {
-  const stores = Object.keys(data.names).filter(store => !data.deliveries[store] && data.lines.some(line => line.choices[store]?.product))
-  $('fees').hidden = !!data.approved || !stores.length
-  // Keep the form while the user types.
-  if ($('fees').contains(document.activeElement) && document.activeElement.value) return
-  $('fees').lastElementChild.replaceChildren(...stores.map(store => {
-    const input = el('input', {id: `fee-${store}`, inputMode: 'decimal', placeholder: '9.90', required: true, autocomplete: 'off'})
-    const form = el('form', {}, el('label', {htmlFor: input.id, textContent: data.names[store]}), input, el('button', {textContent: 'Add'}))
-    form.onsubmit = event => { event.preventDefault(); const fee = input.value; input.blur(); send('/fee', {store, fee}) }
-    return form
+function deliveries() {
+  const stores = Object.keys(data.names).filter(store => data.lines.some(line => line.choices[store]?.product))
+  $('deliveries').hidden = !!data.approved
+  // Keep an open form while the user types.
+  if ($('deliveries').contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return
+  $('deliveries').lastElementChild.replaceChildren(...stores.map(store => {
+    const known = data.deliveries[store], time = arrival(store)
+    const fee = el('input', {id: `fee-${store}`, inputMode: 'decimal', placeholder: '9.90', required: true, autocomplete: 'off', value: known ? amount.format(known.fee / 100) : ''})
+    const until = el('input', {id: `until-${store}`, type: 'datetime-local', value: time ?? ''})
+    const form = el('form', {}, el('label', {}, 'Fee, R$', fee), el('label', {}, 'Arrives by', until), el('button', {textContent: 'Save'}))
+    form.onsubmit = event => { event.preventDefault(); document.activeElement.blur(); send('/delivery', {store, fee: fee.value, arrives: until.value}) }
+    const text = known ? `${known.fee ? money(known.fee) : 'Free'}, ${time ? `by ${dayTime(time)}` : 'time unknown'}` : 'Fee missing, so not compared'
+    return el('details', {}, el('summary', {id: `delivery-${store}`}, el('strong', {textContent: data.names[store]}), el('span', {className: known ? 'muted' : 'alert', textContent: text})), form)
   }))
 }
 
@@ -120,7 +133,7 @@ function bill(plan) {
   }
   $('bill').replaceChildren(
     ...plan.orders.map(order => el('dl', {className: data.approved ? '' : 'detail'}, el('dt', {className: 'name', textContent: data.names[order.store]}),
-      ...row(count(order.lines.length, 'item'), money(order.items)), ...row('Delivery', order.delivery ? money(order.delivery) : 'Free'), state(order.store))),
+      ...row(count(order.lines.length, 'item'), money(order.items)), ...row('Delivery', order.delivery ? money(order.delivery) : 'Free'), ...row('Arrives by', arrival(order.store) ? dayTime(arrival(order.store)) : 'Unknown'), state(order.store))),
     el('dl', {}, ...row('Total', money(plan.total), 'sum')))
   const states = plan.orders.map(order => data.fills[order.store]?.state)
   const carts = plan.orders.length === 1 ? 'my cart' : `my ${plan.orders.length} carts`
@@ -139,7 +152,7 @@ function render() {
   const plan = current(), focused = document.activeElement?.id
   items(plan)
   options(plan)
-  fees()
+  deliveries()
   bill(plan)
   if (focused && document.activeElement?.id !== focused) document.getElementById(focused)?.focus({preventScroll: true})
 }
