@@ -1,6 +1,7 @@
 //! One adapter per store.
 
 pub mod nicolini;
+pub mod peruzzo;
 
 use crate::{error::Result, product::Product};
 
