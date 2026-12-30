@@ -217,4 +217,27 @@ mod tests {
             .unwrap();
         assert_eq!(left, 0);
     }
+
+    #[test]
+    fn a_new_quantity_changes_the_packs_of_that_line_only() {
+        let db = Db::in_memory().unwrap();
+        let (coffee, rice) = (
+            db.add_line("café 1kg", 2).unwrap(),
+            db.add_line("arroz", 1).unwrap(),
+        );
+        for line in [coffee, rice] {
+            db.choose(line, StoreId::Nicolini, None, 3).unwrap();
+        }
+        let packs = || {
+            db.lines()
+                .unwrap()
+                .iter()
+                .map(|l| l.choices[&StoreId::Nicolini].packs)
+                .collect::<Vec<_>>()
+        };
+        db.set_quantity(coffee, 4).unwrap();
+        assert_eq!(packs(), [6, 3]);
+        db.set_quantity(coffee, 1).unwrap();
+        assert_eq!(packs(), [2, 3]);
+    }
 }
