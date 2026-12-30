@@ -1,71 +1,63 @@
-# treichel-skills
+# pelotas-groceries
 
-Ask your coding agent for groceries, and it fills your cart at [Treichel Delivery](https://delivery.atacadotreichel.com.br), the online supermarket of Atacado Treichel in Pelotas, Brazil.
+Tell your coding agent what you need. It finds the products at five online supermarket branches in Pelotas, Brazil, works out where the whole list costs least with delivery, and fills the carts that you approve. You pay on the website of each store.
 
-![An agent compares toilet paper by price per meter, adds two packs to the cart and opens the cart page](docs/media/papel.gif)
+![The comparison page: one row per item with a photo and a price for each store, and the cheapest plan on the right](docs/page.png)
 
-*You ask for cheap toilet paper that is still decent. The agent compares the price per roll and per meter, says that the store does not give the grammage, and adds the packs that you choose. [Download the video](docs/media/papel.mp4?raw=true). Waiting times are shortened.*
+It compares [Treichel](https://delivery.atacadotreichel.com.br), [Guanabara](https://smguanabaraonline.com.br) (Dom Pedro and D. Almeida), [Nicolini](https://pelotas.supernicolini.com.br) and [Peruzzo](https://www.compreperuzzo.com.br/pelotas).
 
-The agent uses the store's API. When the cart is ready, it opens the cart page in your browser, and you check out there. **It cannot place an order.** The code allows three checkout calls: read the cart, add items, and change quantities.
+**It cannot place an order.** This is a personal project. The stores did not make it and do not support it.
 
-This is a personal project. Treichel did not make it and does not support it.
+## How you use it
 
-## Ask and show
-
-| You ask | You get |
-|---|---|
-| [Qual o papel higiênico mais barato por rolo, com boa gramatura?](docs/examples.md#compare-products) | A comparison by roll and by meter, then 2 packs in the cart for R$ 27,08 |
-| [Coloca no carrinho um churrasco para 6 pessoas, até R$ 300](docs/examples.md#plan-within-a-budget) | 12 products for R$ 280,05 |
-| [Quero fazer 10 pães para 5 pessoas, monta o carrinho](docs/examples.md#shop-for-a-recipe) | 5 ingredients for R$ 19,72, and the recipe |
-
-[See all three with videos and screenshots](docs/examples.md).
+1. You ask: "Whole milk, rice, beans and coffee for the month."
+2. The agent picks an equal product at each store. The tool refuses a product with another size, ply or kind, unless you accept the difference.
+3. A page on your computer shows every price, the cheapest plan, and orders split over several stores.
+4. You change what you want and click **Ready, fill my cart**.
+5. The tool fills one cart per store in a Chrome window. You check them and pay.
 
 ## Install
 
-You need bash 3.2 or later, `curl`, `jq` and `awk`. The cart commands also need `flock` on Linux or `lockf` on macOS, which are normally installed.
+You need Rust 1.89 or later, and Google Chrome for Guanabara and for filling carts.
 
-1. Get the code and put the command on your `PATH`:
+```bash
+git clone https://github.com/Jean-Reinhold/pelotas-groceries.git
+cd pelotas-groceries
+cargo install --locked --path .
+```
 
-   ```bash
-   git clone https://github.com/Jean-Reinhold/treichel-skills.git
-   cd treichel-skills
-   mkdir -p ~/.local/bin
-   ln -s "$PWD/bin/treichel" ~/.local/bin/treichel
-   ```
+Link the skill into the skills folder of your agent. For Claude Code:
 
-2. Link the skill into the skills folder of your agent. For Claude Code:
+```bash
+mkdir -p ~/.claude/skills
+ln -s "$PWD/skills/groceries" ~/.claude/skills/groceries
+```
 
-   ```bash
-   mkdir -p ~/.claude/skills
-   ln -s "$PWD/skills/treichel" ~/.claude/skills/treichel
-   ```
+Then run the setup in your own terminal:
 
-3. Build the search index. This takes about four minutes:
+```bash
+groceries setup
+```
 
-   ```bash
-   treichel sync
-   ```
+It asks for your postal code and neighbourhood, lets you sign in to the stores, and downloads the catalogues. The first download takes about six minutes.
 
-## Connect your cart
+## What each store can do
 
-Do this once. Search works without it.
+| Store | Prices | Delivery fee | Fill the cart |
+|---|---|---|---|
+| Treichel | Catalogue | Read for your postal code | Yes |
+| Guanabara | Live, in Chrome | You enter it, or the tool assumes one | Yes |
+| Nicolini | Catalogue | Read for your neighbourhood | Yes |
+| Peruzzo | Catalogue | You enter it, or the tool assumes one | Not yet |
 
-1. Open the store in your browser and sign in.
-2. Open the browser console on that page.
-3. Run `copy(JSON.parse(localStorage.orderform).id)`.
-4. On macOS, run `pbpaste | treichel login && pbcopy </dev/null`. On another system, run `treichel login` and paste the token.
+## Your data
 
-The token is the ID of your cart, not your password or your login session. Treat it like a password anyway, because the store lets anyone who has it read the name and address on the cart. [How the tool protects the token](docs/how-it-works.md#the-cart-token).
-
-Then start your agent and ask:
-
-> Coloca no carrinho um churrasco para 6 pessoas, até R$ 300
+Your list, your postal code and your store sign-ins stay in `~/.local/share/groceries`, which only your user can read. You type passwords only on the pages of the stores. Treichel gets your postal code to calculate the fee.
 
 ## Documentation
 
-- [Examples](docs/examples.md): three recorded sessions, with the question, the answer and the cart
-- [Commands](docs/commands.md): the `treichel` command and the bash SDK
-- [How it works](docs/how-it-works.md): the fuzzy search, the cart token, and the TLA+ model of the cart
+- [Commands](docs/commands.md)
+- [How it works](docs/how-it-works.md): the search, the comparison, the carts and the TLA+ model
 
 ## License
 
