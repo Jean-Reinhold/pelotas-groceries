@@ -598,6 +598,11 @@ fn compare(db: &Db, all: bool, json: bool) -> Result<()> {
             .collect::<Vec<_>>()
             .join(" + ")
     };
+    let assumed = |plan: &Plan| {
+        plan.orders
+            .iter()
+            .any(|o| result.deliveries.get(&o.store).is_some_and(|d| d.assumed))
+    };
     let missing = |plan: &Plan| {
         let ids: Vec<String> = plan.missing.iter().map(i64::to_string).collect();
         if ids.is_empty() {
@@ -623,7 +628,10 @@ fn compare(db: &Db, all: bool, json: bool) -> Result<()> {
         rows.push(vec![
             names(plan),
             items(plan),
-            delivery.to_string(),
+            format!(
+                "{delivery}{}",
+                if assumed(plan) { " (assumed)" } else { "" }
+            ),
             plan.total.to_string(),
             missing(plan),
         ]);
