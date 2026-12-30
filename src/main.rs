@@ -55,6 +55,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Add lines to the cart, for example "leite integral 1l:6"
+    Add {
+        #[arg(required = true, value_name = "NAME[:QUANTITY]")]
+        lines: Vec<String>,
+    },
+    /// Show the cart and what is still open
+    Cart {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// The stores whose catalogue the tool can download.
@@ -259,6 +269,72 @@ fn find(
     Ok(())
 }
 
+/// Splits "leite 1l:6". A text without a number after the last colon is a name with quantity 1.
+fn split_quantity(text: &str) -> Result<(&str, u32)> {
+    match text.rsplit_once(':') {
+        Some((name, quantity))
+            if quantity.bytes().all(|b| b.is_ascii_digit()) && !quantity.is_empty() =>
+        {
+            Ok((
+                name,
+                quantity
+                    .parse()
+                    .map_err(|_| Error::input(format!("the quantity in '{text}' is too large")))?,
+            ))
+        }
+        _ => Ok((text, 1)),
+    }
+}
+
+fn show_cart(db: &Db, json: bool) -> Result<()> {
+    let lines = db.lines()?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&lines).map_err(|e| Error::data(e.to_string()))?
+        );
+        return Ok(());
+    }
+    if lines.is_empty() {
+        println!("The cart is empty.");
+        return Ok(());
+    }
+    let mut rows = vec![
+        ["LINE", "QTY", "NAME", "STORE", "PACKS", "PRICE", "PRODUCT"]
+            .map(String::from)
+            .to_vec(),
+    ];
+    for line in &lines {
+        rows.push(vec![
+            line.id.to_string(),
+            line.quantity.to_string(),
+            line.name.clone(),
+        ]);
+        for (store, choice) in &line.choices {
+            let price = choice
+                .product
+                .as_ref()
+                .and_then(|p| p.price)
+                .map_or("-".into(), |p| p.to_string());
+            let name = choice
+                .product
+                .as_ref()
+                .map_or("nothing suitable", |p| &p.name);
+            rows.push(vec![
+                "".into(),
+                "".into(),
+                "".into(),
+                store.slug().into(),
+                choice.packs.to_string(),
+                price,
+                name.into(),
+            ]);
+        }
+    }
+    print!("{}", table(&rows));
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     let db = Db::open(&data_folder()?.join("mercados.db"))?;
     match cli.command {
@@ -271,6 +347,14 @@ fn run(cli: Cli) -> Result<()> {
             offline,
             json,
         } => find(&db, &terms, limit, &stores, offline, json),
+        Command::Add { lines } => {
+            for line in lines {
+                let (name, quantity) = split_quantity(&line)?;
+                db.add_line(name, quantity)?;
+            }
+            show_cart(&db, false)
+        }
+        Command::Cart { json } => show_cart(&db, json),
     }
 }
 
