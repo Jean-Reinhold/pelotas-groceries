@@ -17,7 +17,8 @@ pub struct Db {
 }
 
 /// Each entry brings the database one version further. Never change an entry, only add new ones.
-const VERSIONS: [&str; 1] = ["
+const VERSIONS: [&str; 2] = [
+    "
     CREATE TABLE product (
         store TEXT NOT NULL,
         sku TEXT NOT NULL,
@@ -27,7 +28,15 @@ const VERSIONS: [&str; 1] = ["
     ) WITHOUT ROWID;
     CREATE INDEX product_ean ON product (ean) WHERE ean IS NOT NULL;
     CREATE TABLE sync (store TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
-"];
+",
+    "
+    CREATE TABLE line (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        quantity INTEGER NOT NULL
+    );
+",
+];
 
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Error {
