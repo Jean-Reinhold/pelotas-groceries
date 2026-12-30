@@ -36,7 +36,14 @@ struct Item {
     brand: Option<String>,
     stock: Option<f64>,
     limit_sale_cart: Option<f64>,
-    club_sale: Option<serde::de::IgnoredAny>,
+    club_sale: Option<ClubSale>,
+}
+
+#[derive(Deserialize)]
+struct ClubSale {
+    // The store spells it like this.
+    #[serde(rename = "maximunQuantity")]
+    maximum: Option<f64>,
 }
 
 impl Item {
@@ -57,6 +64,10 @@ impl Item {
             .filter(|sale| *sale > 0.0 && *sale < self.price)
             .map(Money::from_reais);
         let club = self.club_sale.is_some();
+        let limit = self
+            .club_sale
+            .and_then(|club| club.maximum)
+            .filter(|limit| *limit > 0.0);
         let full = Money::from_reais(self.price);
         let base = Product::new(
             StoreId::Peruzzo,
@@ -74,6 +85,7 @@ impl Item {
             },
             list_price: sale.filter(|_| !club).map(|_| full),
             club_price: sale.filter(|_| club),
+            club_limit: limit.map(|limit| (limit / per_unit + 0.0001) as u32),
             by_weight: weight.is_some(),
             content: weight
                 .map(|w| Content::new(w, Unit::Kilogram))
@@ -204,7 +216,7 @@ mod tests {
             "priceWithDiscount":{sale},"initialWeight":{},"department":"Mercearia Básica","brand":"Sadia","stock":{stock},"limitSaleCart":null,
             "clubSale":{}}}"#,
             weight.map_or("null".into(), |w| w.to_string()),
-            if club { r#"{"discount":12}"# } else { "null" }
+            if club { r#"{"discount":12,"minimunQuantity":null,"maximunQuantity":6}"# } else { "null" }
         ))
         .unwrap()
     }
@@ -250,6 +262,10 @@ mod tests {
                 ("3", money(400), money(500), None),
                 ("4", money(699), None, None),
             ]
+        );
+        assert_eq!(
+            (page.products[1].club_limit, page.products[2].club_limit),
+            (Some(6), None)
         );
         let banana = &page.products[3];
         assert_eq!(banana.content, Some(Content::new(0.5, Unit::Kilogram)));
