@@ -121,7 +121,6 @@ impl Hit {
             .unwrap_or(0.0)
             .min(self.quantity.max.unwrap_or(f64::MAX))
             / unit;
-        let money = |reais: f64| Money::from_reais(reais * unit);
         if units < 1.0 || self.pricing.price <= 0.0 {
             return None;
         }
@@ -143,8 +142,9 @@ impl Hit {
                         .map_or(c.as_str(), |(_, name)| name)
                         .to_string()
                 }),
-            price: Some(money(sale.unwrap_or(self.pricing.price))),
-            list_price: sale.map(|_| money(self.pricing.price)),
+            price: Some(Money::from_reais(sale.unwrap_or(self.pricing.price))),
+            list_price: sale.map(|_| Money::from_reais(self.pricing.price)),
+            by_weight: weighed,
             content: if weighed {
                 Some(Content::new(unit, Unit::Kilogram))
             } else {
@@ -274,9 +274,9 @@ mod tests {
         assert_eq!(
             summary,
             [
-                ("1", 90, None, None),
+                ("1", 898, None, None),
                 ("2", 489, Some(499), Some(12)),
-                ("4", 23920, None, Some(26))
+                ("4", 2990, None, Some(26))
             ]
         );
         assert_eq!(products[0].content, Some(Content::new(0.1, Unit::Kilogram)));
