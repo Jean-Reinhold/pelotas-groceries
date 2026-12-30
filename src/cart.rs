@@ -75,10 +75,10 @@ impl Db {
         check_quantity(quantity)?;
         let mut db = self.lock();
         let change = db.transaction()?;
-        // The choices keep their share, rounded up: 2 packs for 1 become 6 packs for 3.
+        // The choices keep the share that the agent chose, rounded up: 2 packs for 1 become 6 packs for 3.
         change.execute(
-            "UPDATE choice SET packs = max(1, min(?3, (packs * ?1 + line.quantity - 1) / line.quantity))
-             FROM line WHERE line.id = ?2 AND choice.line = line.id",
+            "UPDATE choice SET packs = max(1, min(?3, (for_packs * ?1 + for_quantity - 1) / for_quantity))
+             WHERE line = ?2",
             params![quantity, line, MAX_QUANTITY],
         )?;
         let changed = change.execute(
@@ -168,7 +168,8 @@ impl Db {
         let read_at = product.map_or_else(now, |product| product.read_at);
         let data = product.map(to_json).transpose()?;
         let changed = self.lock().execute(
-            "INSERT OR REPLACE INTO choice (line, store, packs, data, read_at, note) SELECT id, ?, ?, ?, ?, ? FROM line WHERE id = ?",
+            "INSERT OR REPLACE INTO choice (line, store, packs, data, read_at, note, for_packs, for_quantity)
+             SELECT id, ?1, ?2, ?3, ?4, ?5, ?2, quantity FROM line WHERE id = ?6",
             params![store.slug(), packs, data, read_at, note, line],
         )?;
         found(line, changed)
@@ -282,5 +283,19 @@ mod tests {
         assert_eq!(packs(), [6, 3]);
         db.set_quantity(coffee, 1).unwrap();
         assert_eq!(packs(), [2, 3]);
+    }
+
+    #[test]
+    fn a_quantity_that_goes_up_and_down_keeps_the_packs() {
+        let db = Db::in_memory().unwrap();
+        let line = db.add_line("sabonete", 4).unwrap();
+        let pair = Product::new(StoreId::Nicolini, "5", "SABONETE C/2", "");
+        db.choose(line, StoreId::Nicolini, Some(&pair), 2, None)
+            .unwrap();
+        let packs = |quantity| {
+            db.set_quantity(line, quantity).unwrap();
+            db.lines().unwrap()[0].choices[&StoreId::Nicolini].packs
+        };
+        assert_eq!([5, 4, 1, 999, 6, 4].map(packs), [3, 2, 1, 500, 3, 2]);
     }
 }

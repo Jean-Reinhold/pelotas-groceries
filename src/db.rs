@@ -21,7 +21,7 @@ pub struct Db {
 }
 
 /// Each entry brings the database one version further. Never change an entry, only add new ones.
-const VERSIONS: [&str; 10] = [
+const VERSIONS: [&str; 11] = [
     "
     CREATE TABLE product (
         store TEXT NOT NULL,
@@ -77,6 +77,12 @@ const VERSIONS: [&str; 10] = [
 ",
     "
     CREATE TABLE arrival (store TEXT PRIMARY KEY, until TEXT NOT NULL) WITHOUT ROWID;
+",
+    // The agent chose for_packs packs for a quantity of for_quantity.
+    "
+    ALTER TABLE choice ADD COLUMN for_packs INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE choice ADD COLUMN for_quantity INTEGER NOT NULL DEFAULT 1;
+    UPDATE choice SET for_packs = packs, for_quantity = (SELECT line.quantity FROM line WHERE line.id = choice.line);
 ",
 ];
 
