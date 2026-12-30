@@ -2,6 +2,7 @@
 
 pub mod browser;
 pub mod catalog;
+pub mod db;
 pub mod error;
 pub mod http;
 pub mod money;
