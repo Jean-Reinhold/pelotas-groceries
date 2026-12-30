@@ -2,7 +2,7 @@
 //!
 //! The product search of its API fails with HTTP 500, so the catalogue comes from the shop pages.
 
-use super::{CatalogSource, Progress};
+use super::{CatalogSource, Progress, SingleSource};
 use crate::{
     error::{Error, Result},
     http::Http,
@@ -40,6 +40,8 @@ selector!(CLUB_PRICE, "[style*='precoclube'] > div");
 selector!(IMAGE, ".box-image img");
 selector!(PAGE_NUMBER, "a.page-number");
 selector!(QUANTITY, "input[name='quantity']");
+selector!(MAIN, "div.product[id^='product-']");
+selector!(MAIN_PRICE, "p.product-page-price");
 
 fn text(element: ElementRef) -> String {
     element
@@ -95,6 +97,54 @@ fn parse_card(card: ElementRef) -> Option<Product> {
             .map(str::to_string),
         ..Product::new(StoreId::Nicolini, id, text(link), url)
     })
+}
+
+/// Reads the prices from the page of one product. The page also has cards of related products.
+fn parse_product(html: &str, known: &Product) -> Result<Option<Product>> {
+    let html = Html::parse_document(html);
+    let id = format!("product-{}", known.sku);
+    let main = html.select(&MAIN).find(|e| e.attr("id") == Some(&id));
+    let main = main.ok_or_else(|| Error::data("the page of the product shows another product"))?;
+    if !main.value().classes().any(|class| class == "instock") {
+        return Ok(None);
+    }
+    let prices = main.select(&MAIN_PRICE).next();
+    let Some(prices) = prices
+        .and_then(|price| price.parent())
+        .and_then(ElementRef::wrap)
+    else {
+        return Ok(None);
+    };
+    let money = |selector| {
+        prices
+            .select(selector)
+            .next()
+            .and_then(|e| Money::parse(&text(e)))
+    };
+    let Some(price) = money(&PRICE).filter(|price| *price > Money::ZERO) else {
+        return Ok(None);
+    };
+    Ok(Some(Product {
+        price: Some(price),
+        list_price: money(&OLD_PRICE),
+        club_price: money(&CLUB_PRICE).filter(|club| *club > Money::ZERO && *club < price),
+        max_quantity: main
+            .select(&QUANTITY)
+            .next()
+            .and_then(|input| input.attr("max"))
+            .and_then(|max| max.parse().ok()),
+        ..known.clone()
+    }))
+}
+
+impl<H: Http> SingleSource for Nicolini<H> {
+    fn read(&mut self, known: &Product) -> Result<Option<Product>> {
+        match self.http.read(&known.url) {
+            Ok(page) => parse_product(&page.body, known),
+            Err(Error::Status { status: 404, .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl<H: Http> CatalogSource for Nicolini<H> {
@@ -242,5 +292,43 @@ mod tests {
             8 * 2
         );
         assert!(Nicolini { http: Broken(6) }.catalog(&|_| ()).is_err());
+    }
+
+    #[test]
+    fn reads_the_price_of_the_product_and_not_of_a_related_one() {
+        let page = |class: &str, club: &str| {
+            format!(
+                r#"<div id="product-sidebar"></div><div id="product-5" class="product type-product {class}">
+                <div class="price-wrapper"><p class="price product-page-price"><del><span class="amount">R$ 69,90</span></del>
+                <ins><span class="amount">R$ 59,99</span></ins></p>{club}</div>
+                <input name="quantity" max="8"><div class="related">{SHOP}</div></div>"#
+            )
+        };
+        let known = Product::new(StoreId::Nicolini, "5", "CERVEJA", "");
+        let club =
+            r#"<div style="background-image:url(/precoclube5.png)"><div>R$ 57,00</div></div>"#;
+        let read = parse_product(&page("instock", club), &known)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (read.price, read.list_price),
+            (Some(Money(5999)), Some(Money(6990)))
+        );
+        assert_eq!(
+            (read.club_price, read.max_quantity),
+            (Some(Money(5700)), Some(8))
+        );
+        assert_eq!(
+            parse_product(&page("instock", ""), &known)
+                .unwrap()
+                .unwrap()
+                .club_price,
+            None
+        );
+        assert_eq!(
+            parse_product(&page("outofstock", ""), &known).unwrap(),
+            None
+        );
+        assert!(parse_product("<p>Another page</p>", &known).is_err());
     }
 }
