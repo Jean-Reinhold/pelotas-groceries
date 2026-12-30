@@ -2,7 +2,7 @@
 //!
 //! The public sitemap lists every product, but no prices. The search service answers only to a browser.
 
-use super::{CatalogSource, LiveSource, Progress, url_part};
+use super::{CatalogSource, LiveSource, Progress, SingleSource, url_part};
 use crate::{
     browser::Browser,
     error::{Error, Result},
@@ -203,6 +203,14 @@ impl LiveSource for GuanabaraLive<'_> {
                 reason: "no search result after 20 seconds".into(),
             }),
         }
+    }
+}
+
+impl SingleSource for GuanabaraLive<'_> {
+    /// The shop has no price for one product, so this searches for its name.
+    fn read(&mut self, known: &Product) -> Result<Option<Product>> {
+        let found = self.search(&known.name)?;
+        Ok(found.into_iter().find(|product| product.sku == known.sku))
     }
 }
 
