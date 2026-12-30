@@ -37,6 +37,64 @@ fn plain(c: char) -> char {
     }
 }
 
+/// Gives words that sound the same one key: "xampu" and "champu", "melita" and "melitta", "pães" and "pão".
+pub fn key(word: &str) -> String {
+    let mut t = singular(word);
+    for (from, to) in SOUNDS {
+        if t.contains(from) {
+            t = t.replace(from, to);
+        }
+    }
+    let t = t.strip_prefix('h').unwrap_or(&t);
+    let mut out = String::with_capacity(t.len());
+    for c in t.chars() {
+        if c.is_ascii_digit() || !out.ends_with(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The order matters: "ch" has to change before "c".
+const SOUNDS: [(&str, &str); 16] = [
+    ("ph", "f"),
+    ("sh", "x"),
+    ("ch", "x"),
+    ("th", "t"),
+    ("y", "i"),
+    ("que", "ke"),
+    ("qui", "ki"),
+    ("q", "k"),
+    ("ce", "se"),
+    ("ci", "si"),
+    ("c", "k"),
+    ("z", "s"),
+    ("ou", "o"),
+    ("ei", "e"),
+    ("np", "mp"),
+    ("nb", "mb"),
+];
+
+fn singular(word: &str) -> String {
+    let cut = |n: usize, end: &str| format!("{}{end}", &word[..word.len() - n]);
+    let ends = |list: &[&str]| list.iter().any(|end| word.ends_with(end));
+    if !word.is_ascii() || word.len() <= 3 {
+        word.to_string()
+    } else if ends(&["oes", "aes"]) {
+        cut(3, "ao")
+    } else if ends(&["ais", "eis", "ois"]) {
+        cut(2, "l")
+    } else if ends(&["ns"]) {
+        cut(2, "m")
+    } else if word.len() > 4 && ends(&["res", "zes"]) {
+        cut(2, "")
+    } else if ends(&["s"]) && !ends(&["ss"]) {
+        cut(1, "")
+    } else {
+        word.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,5 +106,25 @@ mod tests {
             "pao de acucar 2.5 litros c "
         );
         assert_eq!(fold("C/30 1.5L"), "c 30 1.5l");
+    }
+
+    #[test]
+    fn gives_similar_words_one_key() {
+        for (a, b) in [
+            ("xampu", "champu"),
+            ("melita", "melitta"),
+            ("paes", "pao"),
+            ("igienico", "higienico"),
+            ("musarela", "mussarela"),
+            ("tomates", "tomate"),
+            ("ceda", "seda"),
+            ("jornais", "jornal"),
+            ("quejo", "queijo"),
+            ("bombons", "bombom"),
+            ("flores", "flor"),
+        ] {
+            assert_eq!(key(a), key(b), "{a} and {b}");
+        }
+        assert_ne!(key("carne"), key("carvao"));
     }
 }
