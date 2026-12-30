@@ -5,6 +5,7 @@ use mercados::{
     browser::Browser,
     candidates::{self, Match},
     catalog::Catalog,
+    compare::{Comparison, Gap, Plan},
     db::Db,
     delivery,
     error::{Error, Result},
@@ -110,6 +111,14 @@ enum Command {
     },
     /// Set the stores whose club you are a member of. Without a store, clears the list
     Club { stores: Vec<StoreId> },
+    /// Price the cart at each store and at every combination, with delivery
+    Compare {
+        /// Show every combination, not only the best 8
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// The stores whose catalogue the tool can download.
@@ -501,6 +510,105 @@ fn show_deliveries(db: &Db) -> Result<()> {
     Ok(())
 }
 
+fn compare(db: &Db, all: bool, json: bool) -> Result<()> {
+    let result = Comparison::load(db)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&result).map_err(|e| Error::data(e.to_string()))?
+        );
+        return Ok(());
+    }
+    let best = result.plans.first().ok_or_else(|| {
+        Error::input("no store accepts this cart. The orders are below the minimum, or no line has a product yet")
+    })?;
+    let alone = |plan: &&Plan| plan.orders.len() == 1;
+    let shown = result.plans.iter().take(if all { usize::MAX } else { 8 });
+    let singles = result
+        .plans
+        .iter()
+        .skip(if all { usize::MAX } else { 8 })
+        .filter(alone);
+    let mut rows = vec![
+        ["STORES", "ITEMS", "DELIVERY", "TOTAL", "MISSING"]
+            .map(String::from)
+            .to_vec(),
+    ];
+    for plan in shown.chain(singles) {
+        let stores: Vec<&str> = plan.orders.iter().map(|o| o.store.name()).collect();
+        let items: Money = plan.orders.iter().map(|o| o.items).sum();
+        let delivery: Money = plan.orders.iter().filter_map(|o| o.delivery).sum();
+        let unknown = if plan.delivery_known { "" } else { " + ?" };
+        let missing = plan
+            .missing
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        rows.push(vec![
+            stores.join(" + "),
+            items.to_string(),
+            format!("{delivery}{unknown}"),
+            format!("{}{unknown}", plan.total),
+            if missing.is_empty() {
+                "-".into()
+            } else {
+                format!("line {missing}")
+            },
+        ]);
+    }
+    println!("{}", table(&rows));
+    println!(
+        "# Best plan: {}{}",
+        best.total,
+        if best.proven {
+            ""
+        } else {
+            " (the cart is too large to prove that no cheaper one exists)"
+        }
+    );
+    for order in &best.orders {
+        let fee = order.delivery.map_or("unknown delivery fee".into(), |fee| {
+            format!("delivery {fee}")
+        });
+        println!("\n{}: {}, {fee}", order.store, order.items);
+        let mut rows = Vec::new();
+        for item in &order.lines {
+            let product = result
+                .lines
+                .iter()
+                .find(|l| l.id == item.line)
+                .and_then(|l| l.choices[&order.store].product.as_ref());
+            rows.push(vec![
+                format!("  {} x", item.packs),
+                item.price.to_string(),
+                item.total.to_string(),
+                product.map_or(String::new(), |p| p.name.clone()),
+            ]);
+        }
+        print!("{}", table(&rows));
+    }
+    let gaps = |gaps: &[Gap]| {
+        gaps.iter()
+            .map(|g| format!("line {} at {}", g.line, g.store))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !result.undecided.is_empty() {
+        println!("\nNo decision yet: {}", gaps(&result.undecided));
+    }
+    if !result.unavailable.is_empty() {
+        println!(
+            "\nNot enough stock or no price: {}",
+            gaps(&result.unavailable)
+        );
+    }
+    if !best.delivery_known {
+        println!("\n\"?\" means that a delivery fee is unknown. The real total is higher.");
+    }
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     let db = Db::open(&data_folder()?.join("mercados.db"))?;
     match cli.command {
@@ -559,6 +667,7 @@ fn run(cli: Cli) -> Result<()> {
             show_deliveries(&db)
         }
         Command::Club { stores } => db.set_clubs(&stores.into_iter().collect()),
+        Command::Compare { all, json } => compare(&db, all, json),
     }
 }
 
