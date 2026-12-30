@@ -13,6 +13,8 @@ use scraper::{ElementRef, Html, Selector};
 use std::sync::LazyLock;
 
 const HOST: &str = "https://pelotas.supernicolini.com.br";
+/// More broken pages than this mean that the whole shop has a problem.
+const BROKEN_PAGES: u32 = 5;
 
 pub struct Nicolini<H> {
     pub http: H,
@@ -95,11 +97,24 @@ impl<H: Http> CatalogSource for Nicolini<H> {
     fn catalog(&self, progress: Progress) -> Result<Vec<Product>> {
         let mut products = Vec::new();
         let (mut page, mut last_page) = (1, 1);
+        let mut broken = 0;
         while page <= last_page {
-            let html = self
+            let html = match self
                 .http
-                .read(&format!("{HOST}/loja/page/{page}/?orderby=date"))?
-                .body;
+                .read(&format!("{HOST}/loja/page/{page}/?orderby=date"))
+            {
+                Ok(response) => response.body,
+                // One product can break its whole page on the server. The other pages still work.
+                Err(Error::Status { status: 500, .. }) if page > 1 && broken < BROKEN_PAGES => {
+                    broken += 1;
+                    progress(&format!(
+                        "page {page} is broken at the store. Up to 24 products are missing"
+                    ));
+                    page += 1;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let mut found = parse_page(&html);
             if page == 1 && found.products.is_empty() {
                 return Err(Error::data(
@@ -193,5 +208,33 @@ mod tests {
             products.iter().map(|p| p.sku.as_str()).collect::<Vec<_>>(),
             ["1001964", "1", "1001964", "2", "1001964", "3"]
         );
+    }
+
+    #[test]
+    fn skips_a_broken_page_but_not_a_broken_shop() {
+        struct Broken(u32);
+        impl Http for Broken {
+            fn send(&self, request: &Request) -> Result<Response> {
+                let page: u32 = request.url.split('/').nth(5).unwrap().parse().unwrap();
+                let status = if (2..2 + self.0).contains(&page) {
+                    500
+                } else {
+                    200
+                };
+                Ok(Response {
+                    status,
+                    headers: vec![],
+                    body: SHOP.replace("381", "9"),
+                })
+            }
+            fn retry_pause(&self) -> std::time::Duration {
+                std::time::Duration::ZERO
+            }
+        }
+        assert_eq!(
+            Nicolini { http: Broken(1) }.catalog(&|_| ()).unwrap().len(),
+            8 * 2
+        );
+        assert!(Nicolini { http: Broken(6) }.catalog(&|_| ()).is_err());
     }
 }
