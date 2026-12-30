@@ -53,6 +53,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 48px; al
 .offer .each { display: block; color: var(--muted); font-size: 13px; }
 .offer a { display: block; margin-top: 4px; font-size: 13px; line-height: 1.35; text-decoration: none; overflow-wrap: anywhere; }
 .offer a:hover { text-decoration: underline; }
+.offer .club { display: block; margin-top: 4px; font-size: 13px; font-weight: 700; }
 .offer .alert { display: block; margin-top: 4px; font-size: 13px; }
 .offer.none { color: var(--muted); }
 

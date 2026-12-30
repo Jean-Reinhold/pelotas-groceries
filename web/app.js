@@ -32,6 +32,13 @@ const arrival = store => (data.arrivals[store] > nowText() ? data.arrivals[store
 const arrives = plan => plan.orders.map(order => arrival(order.store)).reduce((last, time) => (last && time ? (time > last ? time : last) : null))
 const dayTime = time => new Date(time).toLocaleString('en-GB', {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})
 
+// Says when a price is only for members, and when a part of the quantity costs more.
+function clubText({store, price, club_price, club_limit}, packs) {
+  if (!club_price) return null
+  if (!data.clubs.includes(store)) return `Club members pay ${money(club_price)}`
+  return club_limit != null && packs > club_limit ? `Club price for ${club_limit}, the rest at ${money(price)}` : 'Club price'
+}
+
 function offer(line, store, plan) {
   const name = el('span', {className: 'store', textContent: data.names[store]})
   const choice = line.choices[store], cost = data.costs[line.id]?.[store]
@@ -51,6 +58,7 @@ function offer(line, store, plan) {
   button.onclick = () => { chosen = null; send('/pick', {line: line.id, store}) }
   return el('li', {className: bought ? 'offer bought' : 'offer'}, name, button,
     page ? el('a', {href: page, target: '_blank', rel: 'noreferrer', textContent: readable(product.name)}) : readable(product.name),
+    clubText(product, packs) ? el('span', {className: 'club', textContent: clubText(product, packs)}) : null,
     note ? el('span', {className: 'alert', textContent: `Differs: ${note}`}) : null)
 }
 
@@ -150,7 +158,7 @@ function deliveries() {
 
 function clubs() {
   const offers = store => data.lines.some(line => line.choices[store]?.product?.club_price)
-  const stores = Object.keys(data.names).filter(store => offers(store) || data.clubs.includes(store))
+  const stores = Object.keys(data.names).filter(store => !data.open_clubs.includes(store) && (offers(store) || data.clubs.includes(store)))
   $('clubs').hidden = !!data.approved || !stores.length
   $('clubs').lastElementChild.replaceChildren(...stores.map(store => {
     const box = el('input', {type: 'checkbox', id: `club-${store}`, checked: data.clubs.includes(store)})

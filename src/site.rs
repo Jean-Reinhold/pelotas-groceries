@@ -84,6 +84,12 @@ pub fn data(db: &Db) -> Result<Value> {
     );
     data["fills"] = json!(db.fills()?);
     data["arrivals"] = json!(db.arrivals()?);
+    data["open_clubs"] = json!(
+        StoreId::ALL
+            .iter()
+            .filter(|store| store.club_is_open())
+            .collect::<Vec<_>>()
+    );
     if empty {
         data["message"] = "No store accepts this list yet. Products are missing, or the order is below the minimum.".into();
     }
@@ -444,5 +450,27 @@ mod tests {
         assert_eq!(cost(), 5748);
         decide(&db, "/club", r#"{"store":"nicolini","member":false}"#).unwrap();
         assert_eq!(cost(), 5999);
+    }
+
+    #[test]
+    fn everybody_gets_the_club_price_of_guanabara() {
+        let db = Db::in_memory().unwrap();
+        let line = db.add_line("achocolatado", 4).unwrap();
+        let cocoa = Product {
+            price: Some(Money(998)),
+            club_price: Some(Money(898)),
+            club_limit: Some(3),
+            ..Product::new(StoreId::GuanabaraDomPedro, "1", "ACHOCOLATADO", "")
+        };
+        db.choose(line, StoreId::GuanabaraDomPedro, Some(&cocoa), 4, None)
+            .unwrap();
+        let data = data(&db).unwrap();
+        assert_eq!(data["costs"][line.to_string()]["guanabara-dom-pedro"], 3692);
+        assert_eq!(
+            data["open_clubs"],
+            json!(["guanabara-dom-pedro", "guanabara-d-almeida"])
+        );
+        // The page has no control for it, so the setting of the user stays empty.
+        assert!(db.clubs().unwrap().is_empty());
     }
 }
