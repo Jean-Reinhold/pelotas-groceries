@@ -4,6 +4,7 @@ pub mod browser;
 pub mod candidates;
 pub mod cart;
 pub mod catalog;
+pub mod compare;
 pub mod db;
 pub mod error;
 pub mod http;

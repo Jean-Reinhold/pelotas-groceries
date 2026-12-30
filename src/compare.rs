@@ -1,0 +1,315 @@
+//! Prices the cart at each store alone and at every combination of stores, with delivery.
+
+use crate::{
+    cart::{Choice, Line},
+    db::Db,
+    error::{Error, Result},
+    money::Money,
+    optimize::{self, Costs, Delivery},
+    product::{Product, StoreId},
+};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Comparison {
+    pub lines: Vec<Line>,
+    /// The fee per store. A store without an entry has an unknown fee, which counts as zero.
+    pub deliveries: BTreeMap<StoreId, Delivery>,
+    /// The stores whose club prices count.
+    pub clubs: BTreeSet<StoreId>,
+    /// The best plan first.
+    pub plans: Vec<Plan>,
+    /// Lines without a decision of the agent. The plans treat the product as missing at that store.
+    pub undecided: Vec<Gap>,
+    /// Lines whose product the store cannot sell in this quantity, or whose price is unknown.
+    pub unavailable: Vec<Gap>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Gap {
+    pub line: i64,
+    pub store: StoreId,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Plan {
+    pub orders: Vec<Order>,
+    /// The IDs of the lines that none of these stores has.
+    pub missing: Vec<i64>,
+    pub total: Money,
+    /// False when the delivery fee of a store is unknown. The real total is then higher.
+    pub delivery_known: bool,
+    pub proven: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Order {
+    pub store: StoreId,
+    pub lines: Vec<OrderLine>,
+    pub items: Money,
+    pub delivery: Option<Money>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OrderLine {
+    pub line: i64,
+    pub packs: u32,
+    pub price: Money,
+    pub total: Money,
+}
+
+/// What this user pays for one unit.
+pub fn price(product: &Product, clubs: &BTreeSet<StoreId>) -> Option<Money> {
+    product
+        .club_price
+        .filter(|_| clubs.contains(&product.store))
+        .or(product.price)
+}
+
+fn cost(choice: &Choice, clubs: &BTreeSet<StoreId>) -> Option<Money> {
+    let product = choice.product.as_ref()?;
+    let in_stock = product.max_quantity.is_none_or(|max| choice.packs <= max);
+    price(product, clubs)
+        .filter(|_| in_stock)
+        .map(|price| price * choice.packs)
+}
+
+impl Comparison {
+    pub fn new(
+        lines: Vec<Line>,
+        deliveries: BTreeMap<StoreId, Delivery>,
+        clubs: BTreeSet<StoreId>,
+    ) -> Comparison {
+        // A store takes part when the agent looked at it for at least one line.
+        let stores: Vec<StoreId> = lines
+            .iter()
+            .flat_map(|l| l.choices.keys().copied())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let (mut undecided, mut unavailable) = (Vec::new(), Vec::new());
+        let costs: Vec<Costs> = lines
+            .iter()
+            .map(|line| {
+                let at = |&store: &StoreId| {
+                    let gap = Gap {
+                        line: line.id,
+                        store,
+                    };
+                    let Some(choice) = line.choices.get(&store) else {
+                        undecided.push(gap);
+                        return None;
+                    };
+                    let cost = cost(choice, &clubs);
+                    if cost.is_none() && choice.product.is_some() {
+                        unavailable.push(gap);
+                    }
+                    cost
+                };
+                stores.iter().map(at).collect()
+            })
+            .collect();
+        let rules: Vec<Delivery> = stores
+            .iter()
+            .map(|s| deliveries.get(s).copied().unwrap_or_default())
+            .collect();
+        let plans = optimize::compare(&costs, &rules)
+            .into_iter()
+            .map(|plan| {
+                let orders: Vec<Order> = plan
+                    .orders
+                    .into_iter()
+                    .map(|order| {
+                        let store = stores[order.store];
+                        let order_line = |&i: &usize| {
+                            let packs = lines[i].choices[&store].packs;
+                            let total = costs[i][order.store].unwrap_or_default();
+                            OrderLine {
+                                line: lines[i].id,
+                                packs,
+                                price: Money(total.0 / i64::from(packs)),
+                                total,
+                            }
+                        };
+                        Order {
+                            store,
+                            lines: order.lines.iter().map(order_line).collect(),
+                            items: order.items,
+                            delivery: deliveries.contains_key(&store).then_some(order.delivery),
+                        }
+                    })
+                    .collect();
+                Plan {
+                    delivery_known: orders.iter().all(|order| order.delivery.is_some()),
+                    orders,
+                    missing: plan.missing.into_iter().map(|i| lines[i].id).collect(),
+                    total: plan.total,
+                    proven: plan.proven,
+                }
+            })
+            .collect();
+        Comparison {
+            lines,
+            deliveries,
+            clubs,
+            plans,
+            undecided,
+            unavailable,
+        }
+    }
+
+    pub fn load(db: &Db) -> Result<Comparison> {
+        let lines = db.lines()?;
+        if lines.is_empty() {
+            return Err(Error::input(
+                "the cart is empty. Run: mercados add \"leite integral 1l:6\"",
+            ));
+        }
+        Ok(Comparison::new(lines, db.deliveries()?, db.clubs()?))
+    }
+
+    /// The best plan with this number of stores.
+    pub fn best_with(&self, stores: usize) -> Option<&Plan> {
+        self.plans.iter().find(|plan| plan.orders.len() == stores)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(
+        store: StoreId,
+        price: i64,
+        club: Option<i64>,
+        packs: u32,
+        max: Option<u32>,
+    ) -> (StoreId, Choice) {
+        let product = Product {
+            price: Some(Money(price)),
+            club_price: club.map(Money),
+            max_quantity: max,
+            ..Product::new(store, "1", "P", "")
+        };
+        (
+            store,
+            Choice {
+                packs,
+                product: Some(product),
+                read_at: 0,
+            },
+        )
+    }
+
+    fn line(id: i64, choices: impl IntoIterator<Item = (StoreId, Choice)>) -> Line {
+        Line {
+            id,
+            name: format!("line {id}"),
+            quantity: 1,
+            choices: choices.into_iter().collect(),
+        }
+    }
+
+    fn fee(cents: i64) -> Delivery {
+        Delivery {
+            fee: Money(cents),
+            ..Delivery::default()
+        }
+    }
+
+    #[test]
+    fn compares_single_orders_with_a_split() {
+        use StoreId::{Nicolini, Treichel};
+        let lines = vec![
+            line(
+                1,
+                [
+                    choice(Treichel, 1000, None, 2, None),
+                    choice(Nicolini, 5000, None, 1, None),
+                ],
+            ),
+            line(
+                2,
+                [
+                    choice(Treichel, 9000, None, 1, None),
+                    choice(Nicolini, 3000, None, 1, None),
+                ],
+            ),
+            line(3, [choice(Treichel, 400, None, 1, None)]),
+        ];
+        let result = Comparison::new(lines, [(Treichel, fee(990))].into(), BTreeSet::new());
+        let summary: Vec<_> = result
+            .plans
+            .iter()
+            .map(|p| {
+                (
+                    p.orders.iter().map(|o| o.store).collect::<Vec<_>>(),
+                    p.total.0,
+                    p.missing.clone(),
+                    p.delivery_known,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    vec![Treichel, Nicolini],
+                    2000 + 400 + 990 + 3000,
+                    vec![],
+                    false
+                ),
+                (vec![Treichel], 2000 + 9000 + 400 + 990, vec![], true),
+                (vec![Nicolini], 8000, vec![3], false),
+            ]
+        );
+        assert_eq!(
+            result.undecided,
+            [Gap {
+                line: 3,
+                store: Nicolini
+            }]
+        );
+        let order = &result.best_with(2).unwrap().orders[0];
+        assert_eq!(
+            (
+                order.lines[0].packs,
+                order.lines[0].price,
+                order.lines[0].total
+            ),
+            (2, Money(1000), Money(2000))
+        );
+    }
+
+    #[test]
+    fn uses_the_club_price_only_for_members() {
+        let lines = vec![line(1, [choice(StoreId::Peruzzo, 398, Some(349), 1, None)])];
+        let total = |clubs: BTreeSet<StoreId>| {
+            Comparison::new(lines.clone(), BTreeMap::new(), clubs).plans[0].total
+        };
+        assert_eq!(total(BTreeSet::new()), Money(398));
+        assert_eq!(total([StoreId::Nicolini].into()), Money(398));
+        assert_eq!(total([StoreId::Peruzzo].into()), Money(349));
+    }
+
+    #[test]
+    fn reports_a_product_with_too_little_stock() {
+        let lines = vec![line(
+            1,
+            [
+                choice(StoreId::Peruzzo, 398, None, 6, Some(5)),
+                choice(StoreId::Treichel, 500, None, 6, Some(6)),
+            ],
+        )];
+        let result = Comparison::new(lines, BTreeMap::new(), BTreeSet::new());
+        assert_eq!(
+            result.unavailable,
+            [Gap {
+                line: 1,
+                store: StoreId::Peruzzo
+            }]
+        );
+        assert_eq!(result.plans[0].orders[0].store, StoreId::Treichel);
+    }
+}
