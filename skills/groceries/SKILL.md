@@ -10,7 +10,7 @@ The user talks to you. You run the `groceries` command, choose the right product
 ## Rules
 
 - Never place an order. Do not open a checkout step, choose a delivery time or enter payment data.
-- Never ask for a password, and never sign in for the user. For a sign-in, ask the user to run `groceries setup` in their own terminal.
+- Never ask for a password, and never sign in for the user. The user signs in on the page of the store.
 - Never put the address, the postal code or an account of the user into a file of a repository.
 - Fill only a plan that the user approved on the page.
 - A smaller, thinner or different product is not a saving. Compare equal products only.
@@ -24,6 +24,22 @@ groceries setup --check
 
 - If a catalogue is missing or older than 7 days, run `groceries sync`. All stores take about six minutes, so run it in the background.
 - If the delivery area is missing, ask the user to run `groceries setup`.
+
+Peruzzo needs a sign-in to tell its fee and to fill its cart. Guanabara and the others fill a cart without one.
+
+```bash
+groceries login peruzzo
+```
+
+This opens the login page in the Chrome window of the tool, and waits 15 minutes. Tell the user before you run it. It ends by itself after the sign-in, and saves the fee for the address of the account.
+
+If the user is already signed in to the stores in their own Chrome and the omp browser relay is on, use that Chrome instead. Ask the user first. `browser.open` in eval prints the address of the relay. Put it before every command that needs a browser, which are `find`, `refresh`, `login` and `fill`:
+
+```bash
+GROCERIES_CHROME_URL=http://127.0.0.1:PORT groceries fill
+```
+
+The tool then works in new tabs, and the filled carts are the carts of the user in that Chrome.
 
 ## 2. Write the list
 
@@ -78,7 +94,6 @@ This waits up to 10 minutes for the approval, and then fills one cart per store 
 
 - Read every message. Tell the user about a new price, another delivery fee, or products from before.
 - If a store fails, the others still work. Correct the choice at that store and let the user approve again.
-- The tool cannot fill the cart of Peruzzo yet. The page says so before the approval, and the product names there open the products.
 - If the user approves another plan after a cart was filled, the first cart keeps its products. Tell the user to empty it or to leave it unpaid.
 
 Finish with the total and what the user still has to do in each cart. When the user is done, run `groceries close`.
