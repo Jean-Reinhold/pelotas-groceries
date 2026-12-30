@@ -8,7 +8,7 @@ use groceries::{
     carts::{GuanabaraCart, NicoliniCart, TreichelCart},
     catalog::Catalog,
     compare::{Comparison, Gap, Order, Plan},
-    db::Db,
+    db::{Db, now},
     delivery,
     error::{Error, Result},
     fill::{self, Cart, Item},
@@ -741,6 +741,10 @@ fn compare(db: &Db, all: bool, json: bool) -> Result<()> {
                 .map(|plan| vec![names(plan), items(plan), missing(plan)]),
         );
         println!("{}", table(&rows));
+    }
+    let old = result.old_prices(now());
+    if old > 0 {
+        println!("# {old} prices are older than a day or have no date. Run: groceries refresh\n");
     }
     let Some(best) = result.plans.first() else {
         println!(

@@ -215,6 +215,15 @@ impl Comparison {
     }
 
     /// The best plan with this number of stores.
+    /// How many chosen products have a price that is older than a day. Prices often change every day.
+    pub fn old_prices(&self, now: i64) -> usize {
+        let choices = self.lines.iter().flat_map(|line| line.choices.values());
+        choices
+            .filter(|choice| choice.product.as_ref().is_some_and(|p| p.price.is_some()))
+            .filter(|choice| now - choice.read_at > 24 * 3600)
+            .count()
+    }
+
     pub fn best_with(&self, stores: usize) -> Option<&Plan> {
         self.plans.iter().find(|plan| plan.orders.len() == stores)
     }
@@ -461,5 +470,17 @@ mod tests {
             (guess.fee, guess.minimum, guess.assumed),
             (Money(1099), Money(5000), true)
         );
+    }
+
+    #[test]
+    fn counts_the_prices_that_are_older_than_a_day() {
+        let mut item = line(
+            1,
+            [StoreId::Treichel, StoreId::Nicolini].map(|s| choice(s, 500, None, 1, None)),
+        );
+        item.choices.get_mut(&StoreId::Treichel).unwrap().read_at = 100_000;
+        let result = Comparison::new(vec![item], BTreeMap::new(), BTreeSet::new());
+        assert_eq!(result.old_prices(100_000 + 3600), 1);
+        assert_eq!(result.old_prices(100_000 + 25 * 3600), 2);
     }
 }

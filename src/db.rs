@@ -92,7 +92,8 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
-pub(crate) fn now() -> i64 {
+/// Seconds since 1970.
+pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
