@@ -25,7 +25,7 @@ groceries setup --check
 - If a catalogue is missing or older than 7 days, run `groceries sync`. All stores take about six minutes, so run it in the background.
 - If the delivery area is missing, ask the user to run `groceries setup`.
 
-Peruzzo and Stok Center need a sign-in to tell their fee and to fill their cart. Guanabara fills a cart without one, but tells its fee and delivery times only after a sign-in.
+Peruzzo and Stok Center need a sign-in to tell their fee and to fill their cart. Guanabara fills a cart without one, but tells its fee and delivery times only after a sign-in. Treichel fills a cart without one, but with a sign-in the cart has the user's address and also shows in the user's own Chrome.
 
 The tool keeps each sign-in in its own Chrome profile, so `find`, `refresh` and `fill` need nothing else. When `setup --check` says "not signed in", run one of these commands:
 
@@ -33,6 +33,7 @@ The tool keeps each sign-in in its own Chrome profile, so `find`, `refresh` and 
 groceries login guanabara-d-almeida   # also covers Dom Pedro
 groceries login peruzzo
 groceries login stok-center
+groceries login treichel
 ```
 
 This opens the login page in the Chrome window of the tool, and waits 15 minutes. Tell the user before you run it. It ends by itself after the sign-in, and saves the fee for the address of the account.
@@ -43,7 +44,7 @@ If the user is already signed in to the store in their own Chrome and the omp br
 GROCERIES_CHROME_URL=http://127.0.0.1:PORT groceries login peruzzo
 ```
 
-Do not set `GROCERIES_CHROME_URL` for the other commands. The carts of Guanabara, Peruzzo and Stok Center belong to the account, so the user also sees them in their own Chrome.
+Do not set `GROCERIES_CHROME_URL` for the other commands. The carts of Guanabara, Peruzzo and Stok Center belong to the account, so the user also sees them in their own Chrome. A Treichel cart shows there only when its sign-in was copied from that Chrome.
 
 ## 2. Write the list
 

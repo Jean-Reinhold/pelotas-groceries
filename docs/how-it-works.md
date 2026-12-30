@@ -54,6 +54,9 @@ The tool has its own Chrome profile, and Chrome keeps your sign-ins there. `groc
 - Peruzzo gives an access token for about a day. The tool renews it with the request that the page of the store uses. The sign-in lasts about 30 days, and then you sign in again.
 - Guanabara gives one for 30 days, and its page renews it.
 - Stok Center gives one without an end date.
+- Treichel ties your profile and address to the cart. The tool keeps the number of that cart for up to 180 days. The store can start a new cart after an order, and then you sign in again.
+
+The fee of Treichel depends on your postal code, and the fee of Nicolini on your neighbourhood. `groceries address` changes only these two. After you move, change the address in your accounts too, and run `groceries login` for each store.
 
 ## The model of the cart
 

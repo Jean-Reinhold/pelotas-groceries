@@ -45,7 +45,7 @@ It asks for your postal code and neighbourhood, lets you sign in to the stores, 
 
 | Store | Prices | Delivery fee | Fill the cart |
 |---|---|---|---|
-| Treichel | Catalogue | Read for your postal code | Yes |
+| Treichel | Catalogue | Read for your postal code | Yes. After a sign-in, the cart has your address |
 | Guanabara | Live, in Chrome | Read for the address of your account after you sign in, or assumed | Yes |
 | Nicolini | Catalogue | Read for your neighbourhood | Yes |
 | Peruzzo | Catalogue | Read for the address of your account | Yes, after you sign in |
