@@ -184,7 +184,9 @@ function bill(plan) {
   $('note').className = ''
   $('note').textContent = data.approved && states.every(state => state === 'done') ? 'Check each cart in the Chrome window and pay there. Nothing is ordered until you pay.'
     : data.approved ? 'Tell the agent that you are ready. It fills the carts, and you pay.'
-    : plan.missing.length ? `You still need ${without(plan)}.` : `${hand.length ? `You add the products at ${list(hand.map(store => data.names[store]))} yourself. Click their names to open them. ` : ''}This does not place an order. You check each cart and pay yourself.`
+    : [plan.missing.length ? `You still need ${without(plan)}.` : '',
+      hand.length ? `You add the products at ${list(hand.map(store => data.names[store]))} yourself. Click their names to open them.` : '',
+      'This does not place an order. You check each cart and pay yourself.'].filter(Boolean).join(' ')
 }
 
 function render() {
