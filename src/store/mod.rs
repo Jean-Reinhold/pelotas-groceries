@@ -14,3 +14,20 @@ pub type Progress<'a> = &'a (dyn Fn(&str) + Sync);
 pub trait CatalogSource: Sync {
     fn catalog(&self, progress: Progress) -> Result<Vec<Product>>;
 }
+
+/// A store that gives prices only for one search at a time.
+pub trait LiveSource {
+    fn search(&mut self, query: &str) -> Result<Vec<Product>>;
+}
+
+/// Encodes text for one part of a web address.
+pub(crate) fn url_part(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
