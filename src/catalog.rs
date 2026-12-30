@@ -135,22 +135,14 @@ pub fn write_whole(path: &Path, content: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{money::Money, size::Content};
+    use crate::money::Money;
 
     fn product(sku: &str, name: &str) -> Product {
         Product {
-            store: StoreId::Nicolini,
-            sku: sku.into(),
-            name: name.into(),
-            brand: None,
             category: Some("LEITES".into()),
             ean: Some("7891000325858".into()),
             price: Some(Money(489)),
-            list_price: None,
-            content: Content::from_name(name),
-            max_quantity: None,
-            url: String::new(),
-            image: None,
+            ..Product::new(StoreId::Nicolini, sku, name, "")
         }
     }
 

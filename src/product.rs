@@ -90,6 +90,9 @@ pub struct Product {
     /// The price before the offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_price: Option<Money>,
+    /// The price for members of the store's loyalty club, when it is lower.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub club_price: Option<Money>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<Content>,
     /// The largest quantity that the store sells in one order.
@@ -101,6 +104,31 @@ pub struct Product {
 }
 
 impl Product {
+    /// A product with only the fields that every store gives. The name sets the content.
+    pub fn new(
+        store: StoreId,
+        sku: impl Into<String>,
+        name: impl Into<String>,
+        url: impl Into<String>,
+    ) -> Product {
+        let name = name.into();
+        Product {
+            store,
+            sku: sku.into(),
+            content: Content::from_name(&name),
+            name,
+            brand: None,
+            category: None,
+            ean: None,
+            price: None,
+            list_price: None,
+            club_price: None,
+            max_quantity: None,
+            url: url.into(),
+            image: None,
+        }
+    }
+
     /// The price per kilogram, liter or piece.
     pub fn unit_price(&self) -> Option<Money> {
         self.content?.unit_price(self.price?)
