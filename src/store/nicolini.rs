@@ -1,0 +1,146 @@
+//! Supermercado Nicolini in Pelotas. The shop runs on WooCommerce.
+//!
+//! The product search of its API fails with HTTP 500, so the catalogue comes from the shop pages.
+
+#![allow(dead_code)] // The catalogue download comes in the next change.
+
+use crate::{
+    money::Money,
+    product::{Product, StoreId, valid_ean},
+};
+use scraper::{ElementRef, Html, Selector};
+use std::sync::LazyLock;
+
+const HOST: &str = "https://pelotas.supernicolini.com.br";
+
+pub struct Nicolini<H> {
+    pub http: H,
+}
+
+struct Page {
+    products: Vec<Product>,
+    last_page: u32,
+}
+
+macro_rules! selector {
+    ($name:ident, $css:literal) => {
+        static $name: LazyLock<Selector> =
+            LazyLock::new(|| Selector::parse($css).expect("the selector is valid"));
+    };
+}
+selector!(CARD, "div.product-small.col");
+selector!(LINK, "a.woocommerce-LoopProduct-link");
+selector!(CATEGORY, "p.category");
+selector!(PRICE, ".price > .amount, .price > ins .amount");
+selector!(OLD_PRICE, ".price > del .amount");
+selector!(CLUB_PRICE, "[style*='precoclube'] > div");
+selector!(IMAGE, ".box-image img");
+selector!(PAGE_NUMBER, "a.page-number");
+
+fn text(element: ElementRef) -> String {
+    element
+        .text()
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_page(html: &str) -> Page {
+    let html = Html::parse_document(html);
+    Page {
+        products: html.select(&CARD).filter_map(parse_card).collect(),
+        last_page: html
+            .select(&PAGE_NUMBER)
+            .filter_map(|link| text(link).replace('.', "").parse().ok())
+            .max()
+            .unwrap_or(1),
+    }
+}
+
+/// Returns None for a product that is out of stock or has no price.
+fn parse_card(card: ElementRef) -> Option<Product> {
+    let first = |selector| card.select(selector).next();
+    let money = |selector| first(selector).and_then(|e| Money::parse(&text(e)));
+    if !card.value().classes().any(|class| class == "instock") {
+        return None;
+    }
+    let id = card
+        .value()
+        .classes()
+        .find_map(|class| class.strip_prefix("post-"))?;
+    let link = first(&LINK)?;
+    let url = link.attr("href")?;
+    let price = money(&PRICE).filter(|price| *price > Money::ZERO)?;
+    Some(Product {
+        category: first(&CATEGORY).map(text).filter(|c| !c.is_empty()),
+        // The address of a product ends with its barcode.
+        ean: url
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .and_then(valid_ean),
+        price: Some(price),
+        list_price: money(&OLD_PRICE),
+        club_price: money(&CLUB_PRICE).filter(|club| *club > Money::ZERO && *club < price),
+        image: first(&IMAGE)
+            .and_then(|image| image.attr("src"))
+            .map(str::to_string),
+        ..Product::new(StoreId::Nicolini, id, text(link), url)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHOP: &str = r#"
+    <div class="product-small col has-hover product type-product post-1001964 status-publish first instock sale">
+      <div class="box-image"><a href="https://pelotas.supernicolini.com.br/produto/7891991307321/"><img src="https://img.example/1.jpg"></a></div>
+      <div class="title-wrapper"><p class="category uppercase"> CERVEJAS </p>
+        <p class="name"><a href="https://pelotas.supernicolini.com.br/produto/7891991307321/" class="woocommerce-LoopProduct-link woocommerce-loop-product__link">CERVEJA ANTARCTICA ORIGINAL 473ML</a></p></div>
+      <div class="price-wrapper"><span class="price"><del aria-hidden="true"><span class="woocommerce-Price-amount amount"><bdi><span>&#82;&#36;</span>&nbsp;69,90</bdi></span></del>
+        <span class="screen-reader-text">O preço original era: R$&nbsp;69,90.</span><ins aria-hidden="true"><span class="woocommerce-Price-amount amount"><bdi><span>&#82;&#36;</span>&nbsp;59,99</bdi></span></ins></span>
+        <div class="hide-for-medium" style="background-image:url(/precoclube5.png?&TIME=75); height:40px;"><div style="margin-left: 80px;"> R$ 57,48 </div></div>
+        <div class="show-for-small" style="background-image:url(/precoclube6.png); height:40px;"><h6></h6><div> R$ 57,48 </div></div></div>
+    </div>
+    <div class="product-small col product type-product post-2538 instock">
+      <p class="name"><a href="https://pelotas.supernicolini.com.br/produto/banana-kg/" class="woocommerce-LoopProduct-link">BANANA PRATA &amp; CIA KG</a></p>
+      <span class="price"><span class="woocommerce-Price-amount amount"><bdi><span>R$</span>&nbsp;1.031,49</bdi></span></span>
+    </div>
+    <div class="product-small col product type-product post-7 outofstock">
+      <a href="https://pelotas.supernicolini.com.br/produto/7/" class="woocommerce-LoopProduct-link">SEM ESTOQUE</a>
+      <span class="price"><span class="amount">R$ 1,00</span></span>
+    </div>
+    <a class="page-number" href="/loja/page/2/">2</a><a class="page-number" href="/loja/page/381/">381</a><a class="next page-number" href="/loja/page/2/"></a>"#;
+
+    #[test]
+    fn reads_the_shop_page() {
+        let page = parse_page(SHOP);
+        assert_eq!(page.last_page, 381);
+        let [beer, banana] = &page.products[..] else {
+            panic!("{} products", page.products.len())
+        };
+        assert_eq!(
+            (beer.sku.as_str(), beer.name.as_str()),
+            ("1001964", "CERVEJA ANTARCTICA ORIGINAL 473ML")
+        );
+        assert_eq!(
+            (beer.price, beer.list_price, beer.club_price),
+            (Some(Money(5999)), Some(Money(6990)), Some(Money(5748)))
+        );
+        assert_eq!(
+            (beer.ean.as_deref(), beer.category.as_deref()),
+            (Some("7891991307321"), Some("CERVEJAS"))
+        );
+        assert_eq!(beer.image.as_deref(), Some("https://img.example/1.jpg"));
+        assert_eq!(
+            (banana.name.as_str(), banana.price),
+            ("BANANA PRATA & CIA KG", Some(Money(103149)))
+        );
+        assert_eq!(
+            (banana.ean.as_deref(), banana.club_price, banana.list_price),
+            (None, None, None)
+        );
+    }
+}

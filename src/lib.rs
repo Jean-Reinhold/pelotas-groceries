@@ -7,4 +7,5 @@ pub mod money;
 pub mod product;
 pub mod search;
 pub mod size;
+pub mod store;
 pub mod text;
