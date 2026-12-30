@@ -53,6 +53,21 @@ pub fn cheapest(cart: &[Costs], stores: &[Delivery], chosen: &[usize]) -> Option
     best.or(quick)
 }
 
+/// Finds the cheapest plan for each set of stores: every store alone and every combination.
+/// Plans with fewer missing lines come first, then the cheaper ones.
+pub fn compare(cart: &[Costs], stores: &[Delivery]) -> Vec<Plan> {
+    let mut plans: Vec<Plan> = (1u32..1 << stores.len())
+        .filter_map(|set| {
+            let chosen: Vec<usize> = (0..stores.len())
+                .filter(|store| set >> store & 1 == 1)
+                .collect();
+            cheapest(cart, stores, &chosen)
+        })
+        .collect();
+    plans.sort_by_key(|plan| (plan.missing.len(), plan.total, plan.orders.len()));
+    plans
+}
+
 struct State {
     /// The order amount per chosen store, up to its last limit.
     amounts: Vec<i64>,
@@ -413,5 +428,47 @@ mod tests {
             }
         }
         assert!(accepted > 500, "only {accepted} cases had a plan");
+    }
+
+    #[test]
+    fn compares_each_store_alone_and_every_combination() {
+        let cart = [costs(&[1000, 900]), costs(&[3000, 5000]), costs(&[0, 700])];
+        let stores = [delivery(500, 0, None), delivery(300, 0, None)];
+        let plans = compare(&cart, &stores);
+        let summary: Vec<_> = plans
+            .iter()
+            .map(|p| {
+                (
+                    p.orders.iter().map(|o| o.store).collect::<Vec<_>>(),
+                    p.missing.len(),
+                    p.total.0,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (vec![0, 1], 0, 900 + 3000 + 700 + 800),
+                (vec![1], 0, 6900),
+                (vec![0], 1, 4500)
+            ]
+        );
+        assert_eq!(compare(&[], &stores), []);
+    }
+
+    #[test]
+    fn handles_a_large_cart() {
+        let mut random = Random(7);
+        let (cart, mut stores) = random_case(&mut random, 60, 6);
+        stores[0].minimum = Money(20000);
+        let start = std::time::Instant::now();
+        let plans = compare(&cart, &stores);
+        assert!(!plans.is_empty());
+        eprintln!(
+            "{} plans, {} proven, {:?}",
+            plans.len(),
+            plans.iter().filter(|p| p.proven).count(),
+            start.elapsed()
+        );
     }
 }
