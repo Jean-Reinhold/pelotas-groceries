@@ -47,6 +47,7 @@ groceries club nicolini
 ## Compare and fill
 
 ```bash
+groceries refresh          # read the prices of the chosen products again
 groceries compare --all
 groceries open             # the page in your browser
 groceries fill --wait 10   # fill the approved plan. Waits 10 minutes for the approval
