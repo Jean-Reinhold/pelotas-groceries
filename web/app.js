@@ -139,6 +139,17 @@ function deliveries() {
   }))
 }
 
+function clubs() {
+  const offers = store => data.lines.some(line => line.choices[store]?.product?.club_price)
+  const stores = Object.keys(data.names).filter(store => offers(store) || data.clubs.includes(store))
+  $('clubs').hidden = !!data.approved || !stores.length
+  $('clubs').lastElementChild.replaceChildren(...stores.map(store => {
+    const box = el('input', {type: 'checkbox', id: `club-${store}`, checked: data.clubs.includes(store)})
+    box.onchange = () => { chosen = null; send('/club', {store, member: box.checked}) }
+    return el('label', {}, box, data.names[store])
+  }))
+}
+
 function bill(plan) {
   $('pay').hidden = !plan
   if (!plan) return
@@ -172,6 +183,7 @@ function render() {
   items(plan)
   options(plan)
   deliveries()
+  clubs()
   bill(plan)
   if (focused && document.activeElement?.id !== focused) document.getElementById(focused)?.focus({preventScroll: true})
 }
