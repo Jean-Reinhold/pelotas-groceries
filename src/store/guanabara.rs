@@ -86,6 +86,33 @@ struct Hit {
     sale_unit: Option<String>,
     pricing: Pricing,
     quantity: Quantity,
+    selected_offer: Option<Offer>,
+}
+
+/// The best offer that the shop has for a product.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Offer {
+    promotion_type: Option<String>,
+    promotion_price: Option<f64>,
+    /// The group of customers that gets the offer. None means everybody.
+    persona_id: Option<u32>,
+    min_quantity: Option<f64>,
+    /// The largest amount per customer at this price.
+    max_quantity: Option<f64>,
+}
+
+/// The group "Clube". The shop gives its offers to every customer online.
+const CLUB: u32 = 457;
+
+impl Offer {
+    /// The price of one unit. None for an offer that needs several units, such as "3 for 2", or another group.
+    fn price(&self) -> Option<f64> {
+        let simple = self.promotion_type.as_deref() == Some("REGULAR")
+            && self.min_quantity.is_none_or(|min| min <= 1.0)
+            && self.persona_id.is_none_or(|group| group == CLUB);
+        self.promotion_price.filter(|price| simple && *price > 0.0)
+    }
 }
 
 #[derive(Deserialize)]
@@ -128,6 +155,15 @@ impl Hit {
             .pricing
             .promotional_price
             .filter(|sale| self.pricing.promotion && *sale > 0.0 && *sale < self.pricing.price);
+        let normal = Money::from_reais(sale.unwrap_or(self.pricing.price));
+        let offer = self.selected_offer.as_ref();
+        let club = offer
+            .and_then(Offer::price)
+            .map(Money::from_reais)
+            .filter(|club| *club < normal);
+        let limit = offer
+            .and_then(|offer| offer.max_quantity)
+            .filter(|_| club.is_some());
         let url = format!("{HOST}/produtos/{}/{}", self.id, self.slug);
         let base = Product::new(branch, self.id, self.name, url);
         Some(Product {
@@ -142,7 +178,10 @@ impl Hit {
                         .map_or(c.as_str(), |(_, name)| name)
                         .to_string()
                 }),
-            price: Some(Money::from_reais(sale.unwrap_or(self.pricing.price))),
+            price: Some(normal),
+            club_price: club,
+            // A limit in kilograms becomes a number of units. The small number corrects 10 / 0.2.
+            club_limit: limit.map(|limit| (limit / unit + 0.0001) as u32),
             list_price: sale.map(|_| Money::from_reais(self.pricing.price)),
             by_weight: weighed,
             content: if weighed {
@@ -295,5 +334,37 @@ mod tests {
         );
         assert_eq!(products[0].content, Some(Content::new(0.1, Unit::Kilogram)));
         assert_eq!(products[0].category.as_deref(), Some("Hortifruti > Frutas"));
+    }
+
+    #[test]
+    fn reads_the_club_price_and_its_limit() {
+        let read = |unit: &str, min: f64, offer: &str| {
+            let hit: Hit = serde_json::from_str(&format!(
+                r#"{{"id":"1","name":"CEBOLA KG","image":null,"slug":"cebola","saleUnit":"{unit}","selectedOffer":{offer},
+                "pricing":{{"price":9.98,"promotion":true,"promotionalPrice":7.99}},"quantity":{{"inStock":900,"max":999,"min":{min}}}}}"#
+            ))
+            .unwrap();
+            let product = hit.product(StoreId::GuanabaraDAlmeida).unwrap();
+            (
+                product.price.unwrap().0,
+                product.club_price.map(|price| price.0),
+                product.club_limit,
+            )
+        };
+        let club = r#"{"promotionType":"REGULAR","promotionPrice":6.99,"personaId":457,"minQuantity":null,"maxQuantity":10}"#;
+        assert_eq!(read("KG", 0.2, club), (799, Some(699), Some(50)));
+        assert_eq!(read("UN", 1.0, club), (799, Some(699), Some(10)));
+        let no_limit = r#"{"promotionType":"REGULAR","promotionPrice":6.99,"personaId":null,"minQuantity":null,"maxQuantity":null}"#;
+        assert_eq!(read("UN", 1.0, no_limit), (799, Some(699), None));
+        // Offers for other customers, for several units, or without a lower price.
+        for other in [
+            "null",
+            r#"{"promotionType":"REGULAR","promotionPrice":5.00,"personaId":12,"maxQuantity":3}"#,
+            r#"{"promotionType":"REGULAR","promotionPrice":5.00,"personaId":457,"minQuantity":3}"#,
+            r#"{"promotionType":"PROGRESSIVE","promotionPrice":5.00,"personaId":457}"#,
+            r#"{"promotionType":"REGULAR","promotionPrice":7.99,"personaId":457,"maxQuantity":3}"#,
+        ] {
+            assert_eq!(read("UN", 1.0, other), (799, None, None), "{other}");
+        }
     }
 }
