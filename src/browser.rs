@@ -19,6 +19,8 @@ pub struct Browser {
     socket: WebSocket<MaybeTlsStream<TcpStream>>,
     last_id: u64,
     events: VecDeque<Value>,
+    /// The page load that the last `go` started. Answers of an older page do not count.
+    page: String,
     process: Option<Child>,
 }
 
@@ -108,6 +110,7 @@ impl Browser {
             socket,
             last_id: 0,
             events: VecDeque::new(),
+            page: String::new(),
             process,
         };
         browser.call("Page.enable", json!({}))?;
@@ -182,7 +185,10 @@ impl Browser {
         let answer = self.call("Page.navigate", json!({"url": url}))?;
         match answer["errorText"].as_str() {
             Some(error) => Err(failed("cannot open the page", error)),
-            None => Ok(()),
+            None => {
+                self.page = answer["loaderId"].as_str().unwrap_or_default().to_string();
+                Ok(())
+            }
         }
     }
 
@@ -228,7 +234,7 @@ impl Browser {
                         && wanted(params["response"]["url"].as_str().unwrap_or_default()) =>
                 {
                     // A preflight has no content of its own.
-                    if params["type"] != "Preflight" {
+                    if params["type"] != "Preflight" && params["loaderId"] == self.page {
                         found = Some((
                             id.to_string(),
                             params["response"]["status"].as_u64().unwrap_or(0) as u16,
