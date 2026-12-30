@@ -54,7 +54,7 @@ impl Content {
     /// The larger number wins in "Leve 12 Pague 11". A size plus a count can mean either
     /// the total or one piece, so it gives None.
     pub fn from_name(name: &str) -> Option<Content> {
-        if THOUSANDS.is_match(name) {
+        if THOUSANDS.is_match(name) || KIT.is_match(name) {
             return None;
         }
         let deal = DEAL.is_match(name);
@@ -119,6 +119,12 @@ static DEAL_COUNT: LazyLock<Regex> = LazyLock::new(|| {
 });
 static DEAL: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?i)\b(?:leve|lv|l[ .]?[0-9]+ ?p[ .]?[0-9])(?:[^a-z]|$)"));
+/// "Kit 3 pacotes de 500g" and "1 L com 12" have a size that is not the size of the whole package.
+static KIT: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?i)\b(?:kit|combo|fardo)\b|\b[0-9]+ ?(?:pacotes|caixas|garrafas|latas|frascos|potes)\b|(?:kg|g|ml|l) com [0-9]+$",
+    )
+});
 /// "1.000" can be one or one thousand.
 static THOUSANDS: LazyLock<Regex> = LazyLock::new(|| pattern(r"[0-9]\.[0-9]{3}"));
 
@@ -158,6 +164,9 @@ mod tests {
             ("Café Cápsula Melitta 53g Contém 10 Unidades", None),
             ("Ventilador Cadence Vtr420 220v", None),
             // Names from Guanabara and Nicolini.
+            ("Café Moído Tradicional Melitta Kit 3 Pacotes de 500g", None),
+            ("Leite UHT Integral Lider 1 L com 12", None),
+            ("KIT DET PO OMO 1,6KG+AMAC COMFORT 500ML", None),
             ("LEITE PÓ CCGL INTEGRAL SACHET 1KG", kg(1.0)),
             ("LEITE PO NINHO FORT INTEGRAL LT 380G", kg(0.38)),
         ];
