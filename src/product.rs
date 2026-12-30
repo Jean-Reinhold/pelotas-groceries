@@ -155,7 +155,7 @@ pub fn valid_ean(code: &str) -> Option<String> {
         .map(|(i, b)| u32::from(b - b'0') * if i % 2 == 1 { 3 } else { 1 })
         .sum();
     let code = code.trim_start_matches('0');
-    (sum % 10 == 0 && !code.is_empty()).then(|| code.to_string())
+    (sum.is_multiple_of(10) && !code.is_empty()).then(|| code.to_string())
 }
 
 #[cfg(test)]

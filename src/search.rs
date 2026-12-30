@@ -144,8 +144,7 @@ impl Index {
         }
         let words = || (0u32..).zip(&self.words);
         if asked.len() >= 4 {
-            for (id, word) in words().filter(|(_, w)| w.len() > asked.len() && w.starts_with(asked))
-            {
+            for (id, _) in words().filter(|(_, w)| w.len() > asked.len() && w.starts_with(asked)) {
                 add(&mut found, id, 0.85);
             }
         }

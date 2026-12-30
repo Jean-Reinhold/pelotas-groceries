@@ -131,7 +131,7 @@ impl Listing {
                     content: weighed
                         .map(|unit| Content::new(multiplier, unit))
                         .or(base.content),
-                    max_quantity: (stock >= 1.0 && stock < 1000.0).then_some(stock as u32),
+                    max_quantity: (1.0..1000.0).contains(&stock).then_some(stock as u32),
                     image: item.images.into_iter().next().map(|image| image.image_url),
                     ..base
                 })
