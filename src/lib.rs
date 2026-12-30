@@ -6,6 +6,7 @@ pub mod cart;
 pub mod catalog;
 pub mod compare;
 pub mod db;
+pub mod delivery;
 pub mod error;
 pub mod http;
 pub mod money;
