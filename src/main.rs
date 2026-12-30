@@ -115,7 +115,7 @@ enum Command {
     /// Set the delivery rule of a store by hand, as its checkout shows it
     Delivery {
         store: StoreId,
-        /// The fee in BRL, for example 9,90
+        /// The fee in BRL, for example 9.90
         #[arg(value_parser = parse_money)]
         fee: Money,
         /// The smallest order that the store delivers
@@ -465,7 +465,7 @@ fn choose(db: &Db, id: i64, choices: &[String], accept: Option<&str>) -> Result<
 }
 
 fn parse_money(text: &str) -> std::result::Result<Money, String> {
-    Money::parse(text).ok_or_else(|| "use an amount such as 9,90".into())
+    Money::parse(text).ok_or_else(|| "use an amount such as 9.90".into())
 }
 
 /// A product that the store can sell now, to ask for the delivery fee.

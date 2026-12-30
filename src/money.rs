@@ -17,14 +17,14 @@ impl Money {
         Money((reais * 100.0).round() as i64)
     }
 
-    /// Reads a price such as "R$ 1.234,56", "27,08" or "27.08".
+    /// Reads a price such as "R$ 1.234,56", "R$ 1,234.56", "27,08" or "27.08".
     pub fn parse(text: &str) -> Option<Money> {
         let text = text.trim().trim_start_matches("R$").trim();
         let (whole, cents) = match text.rfind([',', '.']) {
             Some(i) if text.len() - i <= 3 => (&text[..i], &text[i + 1..]),
             _ => (text, ""),
         };
-        let digits: String = whole.chars().filter(|c| *c != '.').collect();
+        let digits: String = whole.chars().filter(|c| !matches!(c, '.' | ',')).collect();
         let all_digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
         if digits.is_empty() || !all_digits(&digits) || !all_digits(cents) {
             return None;
@@ -50,11 +50,11 @@ impl fmt::Display for Money {
         let mut grouped = String::with_capacity(reais.len() + reais.len() / 3);
         for (i, digit) in reais.chars().enumerate() {
             if i > 0 && (reais.len() - i).is_multiple_of(3) {
-                grouped.push('.');
+                grouped.push(',');
             }
             grouped.push(digit);
         }
-        write!(f, "{sign}R$ {grouped},{:02}", self.0.unsigned_abs() % 100)
+        write!(f, "{sign}R$ {grouped}.{:02}", self.0.unsigned_abs() % 100)
     }
 }
 
@@ -99,6 +99,7 @@ mod tests {
     fn reads_prices() {
         let cases = [
             ("R$ 1.234,56", Some(123456)),
+            ("R$ 1,234.56", Some(123456)),
             ("27,08", Some(2708)),
             ("27.08", Some(2708)),
             ("9,9", Some(990)),
@@ -122,9 +123,9 @@ mod tests {
     }
 
     #[test]
-    fn prints_the_brazilian_format() {
-        assert_eq!(Money(123456789).to_string(), "R$ 1.234.567,89");
-        assert_eq!(Money(5).to_string(), "R$ 0,05");
-        assert_eq!(Money(-990).to_string(), "-R$ 9,90");
+    fn prints_the_english_format() {
+        assert_eq!(Money(123456789).to_string(), "R$ 1,234,567.89");
+        assert_eq!(Money(5).to_string(), "R$ 0.05");
+        assert_eq!(Money(-990).to_string(), "-R$ 9.90");
     }
 }
