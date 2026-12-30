@@ -14,6 +14,7 @@ use mercados::{
     optimize::Delivery,
     product::{Product, StoreId},
     site::Site,
+    specs,
     store::{
         CatalogSource, LiveSource,
         amazon::Amazon,
@@ -99,6 +100,9 @@ enum Command {
         line: i64,
         #[arg(required = true, value_name = "STORE:SKU[xPACKS] | STORE:none")]
         choices: Vec<String>,
+        /// Accept products that differ from the line, and say why. The comparison shows the reason
+        #[arg(long, value_name = "REASON")]
+        accept: Option<String>,
     },
     /// Set the delivery address area and read the fees of the stores
     Address {
@@ -423,7 +427,7 @@ fn show_cart(db: &Db, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn choose(db: &Db, id: i64, choices: &[String]) -> Result<()> {
+fn choose(db: &Db, id: i64, choices: &[String], accept: Option<&str>) -> Result<()> {
     let line = db.lines()?.into_iter().find(|line| line.id == id);
     let line = line.ok_or_else(|| Error::input(format!("the cart has no line {id}")))?;
     let mut parsed = Vec::new();
@@ -456,9 +460,28 @@ fn choose(db: &Db, id: i64, choices: &[String]) -> Result<()> {
         }
         parsed.push((store, Some(product), packs));
     }
+    let mut refused = Vec::new();
+    for (store, product, packs) in &parsed {
+        if let Some(product) = product {
+            let found = specs::differences(&line.name, line.quantity, product, *packs);
+            refused.extend(
+                found
+                    .into_iter()
+                    .map(|text| (*store, format!("{store}, {}: {text}", product.name))),
+            );
+        }
+    }
+    let texts: Vec<&str> = refused.iter().map(|(_, text)| text.as_str()).collect();
+    if !refused.is_empty() && accept.is_none_or(|reason| reason.trim().is_empty()) {
+        return Err(Error::input(format!(
+            "nothing changed, because products differ from the line:\n  {}\nChoose another product or number of packs, or use none. If the user accepts the difference, add --accept REASON",
+            texts.join("\n  ")
+        )));
+    }
     // Every choice is valid, so the command changes all of them or none.
     for (store, product, packs) in parsed {
-        db.choose(id, store, product.as_ref(), packs)?;
+        let note = accept.filter(|_| refused.iter().any(|(differs, _)| *differs == store));
+        db.choose(id, store, product.as_ref(), packs, note)?;
     }
     show_cart(db, false)
 }
@@ -769,7 +792,11 @@ fn run(cli: Cli) -> Result<()> {
             show_cart(&db, false)
         }
         Command::Clear => db.clear_cart(),
-        Command::Choose { line, choices } => choose(&db, line, &choices),
+        Command::Choose {
+            line,
+            choices,
+            accept,
+        } => choose(&db, line, &choices, accept.as_deref()),
         Command::Address { cep, neighbourhood } => address(&db, cep, neighbourhood),
         Command::Delivery {
             store,

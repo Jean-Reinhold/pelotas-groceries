@@ -209,6 +209,7 @@ mod tests {
                 packs,
                 product: Some(product),
                 read_at: 0,
+                note: None,
             },
         )
     }

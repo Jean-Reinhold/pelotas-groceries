@@ -213,8 +213,9 @@ mod tests {
             price: Some(Money(489)),
             ..Product::new(StoreId::Nicolini, "1", "LEITE 1L", "")
         };
-        db.choose(line, StoreId::Nicolini, Some(&milk), 6).unwrap();
-        db.choose(line, StoreId::Peruzzo, None, 1).unwrap();
+        db.choose(line, StoreId::Nicolini, Some(&milk), 6, None)
+            .unwrap();
+        db.choose(line, StoreId::Peruzzo, None, 1, None).unwrap();
         let data = data(&db).unwrap();
         assert_eq!(
             data["costs"][line.to_string()],

@@ -27,6 +27,8 @@ pub struct Choice {
     pub product: Option<Product>,
     /// When the tool read the price, in seconds since 1970.
     pub read_at: i64,
+    /// Why the agent accepts a product that differs from the line.
+    pub note: Option<String>,
 }
 
 /// The largest quantity of one line. More is a typing error.
@@ -99,7 +101,8 @@ impl Db {
             })
         })?;
         let mut lines = lines.collect::<std::result::Result<Vec<_>, _>>()?;
-        let mut statement = db.prepare("SELECT line, store, packs, data, read_at FROM choice")?;
+        let mut statement =
+            db.prepare("SELECT line, store, packs, data, read_at, note FROM choice")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let (id, store): (i64, String) = (row.get(0)?, row.get(1)?);
@@ -111,6 +114,7 @@ impl Db {
                 packs: row.get(2)?,
                 product,
                 read_at: row.get(4)?,
+                note: row.get(5)?,
             };
             if let Some(line) = lines.iter_mut().find(|line| line.id == id) {
                 line.choices
@@ -127,12 +131,14 @@ impl Db {
         store: StoreId,
         product: Option<&Product>,
         packs: u32,
+        note: Option<&str>,
     ) -> Result<()> {
         check_quantity(packs)?;
+        let read_at = product.map_or_else(now, |product| product.read_at);
         let data = product.map(to_json).transpose()?;
         let changed = self.lock().execute(
-            "INSERT OR REPLACE INTO choice (line, store, packs, data, read_at) SELECT id, ?, ?, ?, ? FROM line WHERE id = ?",
-            params![store.slug(), packs, data, now(), line],
+            "INSERT OR REPLACE INTO choice (line, store, packs, data, read_at, note) SELECT id, ?, ?, ?, ?, ? FROM line WHERE id = ?",
+            params![store.slug(), packs, data, read_at, note, line],
         )?;
         found(line, changed)
     }
@@ -189,15 +195,18 @@ mod tests {
         let db = Db::in_memory().unwrap();
         let line = db.add_line("café 1kg", 1).unwrap();
         let coffee = Product::new(StoreId::Nicolini, "5", "CAFE MELITTA 500G", "");
-        assert!(db.choose(99, StoreId::Nicolini, Some(&coffee), 2).is_err());
         assert!(
-            db.choose(line, StoreId::Nicolini, Some(&coffee), 0)
+            db.choose(99, StoreId::Nicolini, Some(&coffee), 2, None)
                 .is_err()
         );
-        db.choose(line, StoreId::Nicolini, None, 1).unwrap();
-        db.choose(line, StoreId::Nicolini, Some(&coffee), 2)
+        assert!(
+            db.choose(line, StoreId::Nicolini, Some(&coffee), 0, None)
+                .is_err()
+        );
+        db.choose(line, StoreId::Nicolini, None, 1, None).unwrap();
+        db.choose(line, StoreId::Nicolini, Some(&coffee), 2, None)
             .unwrap();
-        db.choose(line, StoreId::Peruzzo, None, 1).unwrap();
+        db.choose(line, StoreId::Peruzzo, None, 1, None).unwrap();
 
         let choices = &db.lines().unwrap()[0].choices;
         assert_eq!(
@@ -226,7 +235,7 @@ mod tests {
             db.add_line("arroz", 1).unwrap(),
         );
         for line in [coffee, rice] {
-            db.choose(line, StoreId::Nicolini, None, 3).unwrap();
+            db.choose(line, StoreId::Nicolini, None, 3, None).unwrap();
         }
         let packs = || {
             db.lines()
