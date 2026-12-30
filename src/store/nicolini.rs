@@ -39,6 +39,7 @@ selector!(OLD_PRICE, ".price > del .amount");
 selector!(CLUB_PRICE, "[style*='precoclube'] > div");
 selector!(IMAGE, ".box-image img");
 selector!(PAGE_NUMBER, "a.page-number");
+selector!(QUANTITY, "input[name='quantity']");
 
 fn text(element: ElementRef) -> String {
     element
@@ -86,6 +87,9 @@ fn parse_card(card: ElementRef) -> Option<Product> {
         price: Some(price),
         list_price: money(&OLD_PRICE),
         club_price: money(&CLUB_PRICE).filter(|club| *club > Money::ZERO && *club < price),
+        max_quantity: first(&QUANTITY)
+            .and_then(|input| input.attr("max"))
+            .and_then(|max| max.parse().ok()),
         image: first(&IMAGE)
             .and_then(|image| image.attr("src"))
             .map(str::to_string),
@@ -148,6 +152,7 @@ mod tests {
         <div class="show-for-small" style="background-image:url(/precoclube6.png); height:40px;"><h6></h6><div> R$ 57,48 </div></div></div>
     </div>
     <div class="product-small col product type-product post-2538 instock">
+      <input type="number" class="input-text qty text" name="quantity" value="1" min="0" max="4" step="1">
       <p class="name"><a href="https://pelotas.supernicolini.com.br/produto/banana-kg/" class="woocommerce-LoopProduct-link">BANANA PRATA &amp; CIA KG</a></p>
       <span class="price"><span class="woocommerce-Price-amount amount"><bdi><span>R$</span>&nbsp;1.031,49</bdi></span></span>
     </div>
@@ -185,6 +190,7 @@ mod tests {
             (banana.ean.as_deref(), banana.club_price, banana.list_price),
             (None, None, None)
         );
+        assert_eq!((beer.max_quantity, banana.max_quantity), (None, Some(4)));
     }
 
     #[test]
