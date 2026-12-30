@@ -12,6 +12,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// The rule that a store publishes. It applies until the tool knows the fee.
 pub fn published(store: StoreId) -> Delivery {
@@ -46,6 +47,7 @@ pub fn treichel(
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Sla {
+        id: String,
         price: i64,
         delivery_channel: String,
         #[serde(default)]
@@ -66,24 +68,33 @@ pub fn treichel(
     let body = json!({"items": items, "country": "BRA", "postalCode": cep});
     let url = "https://delivery.atacadotreichel.com.br/api/checkout/pub/orderForms/simulation";
     let answer: Answer = http.fetch(&Request::post(url, body.to_string()))?.json()?;
-    let offers: Vec<(i64, Option<String>)> = answer
+    // The store splits the fee over the products. Only a service that delivers every product counts.
+    let products = answer.logistics_info.len();
+    let mut services: BTreeMap<String, (usize, i64, Vec<Window>)> = BTreeMap::new();
+    for sla in answer
         .logistics_info
         .into_iter()
         .flat_map(|logistics| logistics.slas)
-        .filter(|sla| sla.delivery_channel == "delivery")
-        .flat_map(|sla| {
+    {
+        if sla.delivery_channel == "delivery" {
+            let service = services
+                .entry(sla.id)
+                .or_insert_with(|| (0, 0, sla.available_delivery_windows));
+            service.0 += 1;
+            service.1 += sla.price;
+        }
+    }
+    let offers: Vec<(i64, Option<String>)> = services
+        .into_values()
+        .filter(|(count, ..)| *count == products)
+        .flat_map(|(_, price, windows)| {
             // A window can cost extra. Without windows, only the fee is known.
-            let windows = sla.available_delivery_windows.into_iter();
             let mut offers: Vec<_> = windows
-                .map(|w| {
-                    (
-                        sla.price + w.price,
-                        w.end_date_utc.get(..16).map(String::from),
-                    )
-                })
+                .into_iter()
+                .map(|w| (price + w.price, w.end_date_utc.get(..16).map(String::from)))
                 .collect();
             if offers.is_empty() {
-                offers.push((sla.price, None));
+                offers.push((price, None));
             }
             offers
         })
@@ -189,10 +200,10 @@ mod tests {
     #[test]
     fn reads_the_cheapest_delivery_of_treichel() {
         let store = Store(
-            r#"{"logisticsInfo":[{"slas":[{"price":0,"deliveryChannel":"pickup-in-point"},
-            {"price":990,"deliveryChannel":"delivery","availableDeliveryWindows":[
+            r#"{"logisticsInfo":[{"slas":[{"id":"store","price":0,"deliveryChannel":"pickup-in-point"},
+            {"id":"late","price":990,"deliveryChannel":"delivery","availableDeliveryWindows":[
                 {"endDateUtc":"2026-12-30T20:00:59+00:00","price":500},{"endDateUtc":"2026-12-31T18:00:59+00:00","price":0}]},
-            {"price":990,"deliveryChannel":"delivery","availableDeliveryWindows":[{"endDateUtc":"2026-12-31T12:00:59+00:00","price":0}]}]}]}"#,
+            {"id":"early","price":990,"deliveryChannel":"delivery","availableDeliveryWindows":[{"endDateUtc":"2026-12-31T12:00:59+00:00","price":0}]}]}]}"#,
         );
         let (delivery, arrives) = treichel(&store, "96010300", &[("4442", 1)]).unwrap();
         assert_eq!((delivery.fee, delivery.minimum), (Money(990), Money(20000)));
@@ -204,6 +215,27 @@ mod tests {
                 &[("4442", 1)]
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn adds_up_the_fee_that_treichel_splits_over_the_products() {
+        let sla = |id: &str, price: i64| {
+            format!(r#"{{"id":"{id}","price":{price},"deliveryChannel":"delivery"}}"#)
+        };
+        let answer = format!(
+            r#"{{"logisticsInfo":[{{"slas":[{},{}]}},{{"slas":[{}]}}]}}"#,
+            sla("morning", 700),
+            sla("only-first-product", 1),
+            sla("morning", 290)
+        );
+        let store = Store(Box::leak(answer.into_boxed_str()));
+        assert_eq!(
+            treichel(&store, "96010300", &[("1", 1), ("2", 1)])
+                .unwrap()
+                .0
+                .fee,
+            Money(990)
         );
     }
 
