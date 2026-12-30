@@ -91,8 +91,51 @@ impl Db {
         Ok(())
     }
 
+    /// When the order of each store arrives at the latest, as local time: "2026-12-31T12:00".
+    pub fn arrivals(&self) -> Result<BTreeMap<StoreId, String>> {
+        let db = self.lock();
+        let mut statement = db.prepare("SELECT store, until FROM arrival")?;
+        let mut rows = statement.query([])?;
+        let mut arrivals = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            arrivals.insert(
+                row.get::<_, String>(0)?.parse().map_err(Error::Data)?,
+                row.get(1)?,
+            );
+        }
+        Ok(arrivals)
+    }
+
+    /// Saves the arrival time. An empty text means unknown.
+    pub fn set_arrival(&self, store: StoreId, until: &str) -> Result<()> {
+        if until.is_empty() {
+            self.lock()
+                .execute("DELETE FROM arrival WHERE store = ?", [store.slug()])?;
+            return Ok(());
+        }
+        let valid = until.len() == 16
+            && until.bytes().zip(*b"0000-00-00T00:00").all(|(got, want)| {
+                if want == b'0' {
+                    got.is_ascii_digit()
+                } else {
+                    got == want
+                }
+            });
+        if !valid {
+            return Err(Error::input(format!(
+                "'{until}' is not a time such as 2026-12-31T12:00"
+            )));
+        }
+        self.lock().execute(
+            "INSERT OR REPLACE INTO arrival (store, until) VALUES (?, ?)",
+            [store.slug(), until],
+        )?;
+        Ok(())
+    }
+
     fn forget_deliveries(&self) -> Result<()> {
-        self.lock().execute("DELETE FROM delivery", [])?;
+        self.lock()
+            .execute_batch("DELETE FROM delivery; DELETE FROM arrival;")?;
         Ok(())
     }
 }
