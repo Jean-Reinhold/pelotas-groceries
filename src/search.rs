@@ -148,6 +148,14 @@ impl Index {
                 add(&mut found, id, 0.85);
             }
         }
+        // "TRAD" and "PARB" are short for "tradicional" and "parboilizado". They count, but never as a full match.
+        if asked.len() >= 6 {
+            for (id, word) in words().filter(|(_, w)| w.len() >= 3 && w.len() < asked.len()) {
+                if asked.starts_with(word.as_str()) {
+                    found.words.insert(id, 0.45);
+                }
+            }
+        }
         if found.products > 0 {
             return found;
         }
