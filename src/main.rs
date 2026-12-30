@@ -77,6 +77,13 @@ enum Command {
     },
     /// Remove every line
     Clear,
+    /// Record the product for a line at each store, or "none" when nothing fits.
+    /// Without xPACKS, the number of packs is the quantity of the line
+    Choose {
+        line: i64,
+        #[arg(required = true, value_name = "STORE:SKU[xPACKS] | STORE:none")]
+        choices: Vec<String>,
+    },
 }
 
 /// The stores whose catalogue the tool can download.
@@ -347,6 +354,46 @@ fn show_cart(db: &Db, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn choose(db: &Db, id: i64, choices: &[String]) -> Result<()> {
+    let line = db.lines()?.into_iter().find(|line| line.id == id);
+    let line = line.ok_or_else(|| Error::input(format!("the cart has no line {id}")))?;
+    let mut parsed = Vec::new();
+    for text in choices {
+        let wrong = || {
+            Error::input(format!(
+                "'{text}' is not STORE:SKU, STORE:SKUxPACKS or STORE:none"
+            ))
+        };
+        let (store, sku) = text.split_once(':').ok_or_else(wrong)?;
+        let store: StoreId = store.parse().map_err(Error::Input)?;
+        if sku == "none" {
+            parsed.push((store, None, 1));
+            continue;
+        }
+        // The SKUs of Amazon contain an uppercase X, so only a lowercase x starts the packs.
+        let (sku, packs) = match sku.rsplit_once('x') {
+            Some((sku, packs)) => (sku, packs.parse().map_err(|_| wrong())?),
+            None => (sku, line.quantity),
+        };
+        let product = db.product(store, sku)?.ok_or_else(|| {
+            Error::input(format!(
+                "{store} has no product {sku} in the database. Run: mercados find"
+            ))
+        })?;
+        if product.price.is_none() {
+            return Err(Error::input(format!(
+                "no price for {store} {sku} yet. Run mercados find without --offline"
+            )));
+        }
+        parsed.push((store, Some(product), packs));
+    }
+    // Every choice is valid, so the command changes all of them or none.
+    for (store, product, packs) in parsed {
+        db.choose(id, store, product.as_ref(), packs)?;
+    }
+    show_cart(db, false)
+}
+
 fn run(cli: Cli) -> Result<()> {
     let db = Db::open(&data_folder()?.join("mercados.db"))?;
     match cli.command {
@@ -385,6 +432,7 @@ fn run(cli: Cli) -> Result<()> {
             show_cart(&db, false)
         }
         Command::Clear => db.clear_cart(),
+        Command::Choose { line, choices } => choose(&db, line, &choices),
     }
 }
 
