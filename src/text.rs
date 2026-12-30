@@ -206,4 +206,10 @@ mod tests {
         assert_eq!(words("arroz 5 quilos"), words("Arroz 5kg"));
         assert_eq!(words("leite 1l + 2 ovos"), ["lete", "=1000ml", "2", "ovo"]);
     }
+
+    #[test]
+    fn reads_short_forms_of_store_names() {
+        assert_eq!(words("PAPEL HIG"), words("papel higiênico"));
+        assert_eq!(words("LEITE STA CLARA"), words("Leite Santa Clara"));
+    }
 }
