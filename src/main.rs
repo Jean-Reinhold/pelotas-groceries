@@ -2,17 +2,24 @@
 
 use clap::{Parser, Subcommand};
 use mercados::{
+    browser::Browser,
+    candidates::{self, Match},
+    catalog::Catalog,
     db::Db,
     error::{Error, Result},
     http::Client,
-    product::StoreId,
+    money::Money,
+    product::{Product, StoreId},
     store::{
-        CatalogSource, guanabara::Guanabara, nicolini::Nicolini, peruzzo::Peruzzo,
+        CatalogSource, LiveSource,
+        guanabara::{Guanabara, GuanabaraLive},
+        nicolini::Nicolini,
+        peruzzo::Peruzzo,
         treichel::Treichel,
     },
     table::table,
 };
-use std::{env, path::PathBuf, process::ExitCode, thread, time::Duration};
+use std::{collections::BTreeMap, env, path::PathBuf, process::ExitCode, thread, time::Duration};
 
 /// `sync` without a store downloads only catalogues that are older than this. Carts use prices that the tool reads again.
 const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -32,6 +39,22 @@ enum Command {
     Sync { stores: Vec<StoreId> },
     /// Show how many products each catalogue has, and its age
     Stores,
+    /// List products that could fit, for each TERM and store. Quote a term that has several words
+    Find {
+        #[arg(required = true)]
+        terms: Vec<String>,
+        /// Products per store
+        #[arg(long, default_value_t = 8)]
+        limit: usize,
+        /// Search only these stores
+        #[arg(long = "store")]
+        stores: Vec<StoreId>,
+        /// Do not open Chrome. Guanabara then has names but often no prices
+        #[arg(long)]
+        offline: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// The stores whose catalogue the tool can download.
@@ -145,11 +168,109 @@ fn stores(db: &Db) -> Result<()> {
     Ok(())
 }
 
+/// Asks the live shops for each term. A shop that fails is left out, and the others go on.
+fn read_live(db: &Db, terms: &[String], stores: &[StoreId]) -> Result<Vec<Product>> {
+    let mut found = Vec::new();
+    if stores.is_empty() {
+        return Ok(found);
+    }
+    let mut browser = Browser::open(&data_folder()?.join("chrome"))?;
+    for &branch in stores {
+        for term in terms {
+            let result = GuanabaraLive {
+                browser: &mut browser,
+                branch,
+            }
+            .search(term);
+            match result {
+                Ok(mut products) => {
+                    db.save_live(&mut products)?;
+                    found.append(&mut products);
+                }
+                Err(error) => {
+                    eprintln!("{branch}: {error}. The list has no live prices of this store");
+                    break;
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn find(
+    db: &Db,
+    terms: &[String],
+    limit: usize,
+    stores: &[StoreId],
+    offline: bool,
+    json: bool,
+) -> Result<()> {
+    let wanted = |store: &StoreId| stores.is_empty() || stores.contains(store);
+    let live: Vec<StoreId> = WITH_CATALOG
+        .into_iter()
+        .filter(|s| s.is_live() && wanted(s) && !offline)
+        .collect();
+    read_live(db, terms, &live)?;
+    let mut catalogs = BTreeMap::new();
+    for store in StoreId::ALL.into_iter().filter(wanted) {
+        catalogs.insert(store, Catalog::new(db.catalog(store)?));
+    }
+    let mut all = Vec::new();
+    for term in terms {
+        let found = candidates::find(db, &catalogs, term, limit)?;
+        if json {
+            all.push(serde_json::json!({"term": term, "stores": found}));
+            continue;
+        }
+        println!("# {term}");
+        let mut rows = vec![
+            ["STORE:SKU", "PRICE", "CLUB", "COMPARE", "MATCH", "NAME"]
+                .map(String::from)
+                .to_vec(),
+        ];
+        let money = |price: Option<Money>| price.map_or("-".into(), |p| p.to_string());
+        for candidate in found.values().flatten() {
+            let p = &candidate.product;
+            let compare = p
+                .content
+                .zip(p.unit_price())
+                .map_or("-".into(), |(c, price)| {
+                    format!("{price}/{}", c.unit.symbol())
+                });
+            let kind = match candidate.kind {
+                Match::AllWords => "all",
+                Match::Barcode => "barcode",
+                Match::SomeWords => "some",
+            };
+            rows.push(vec![
+                format!("{}:{}", p.store.slug(), p.sku),
+                money(p.price),
+                money(p.club_price),
+                compare,
+                kind.into(),
+                p.name.clone(),
+            ]);
+        }
+        println!("{}", table(&rows));
+    }
+    if json {
+        println!("{}", serde_json::Value::from(all));
+    }
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     let db = Db::open(&data_folder()?.join("mercados.db"))?;
     match cli.command {
         Command::Sync { stores } => sync(&db, stores),
         Command::Stores => stores(&db),
+        Command::Find {
+            terms,
+            limit,
+            stores,
+            offline,
+            json,
+        } => find(&db, &terms, limit, &stores, offline, json),
     }
 }
 
