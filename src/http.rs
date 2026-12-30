@@ -78,6 +78,21 @@ pub trait Http: Send + Sync {
             _ => Err(Error::Status { host, status }),
         }
     }
+
+    /// Reads a page. Tries a second time when the store has an error, because a read changes nothing.
+    fn read(&self, url: &str) -> Result<Response> {
+        match self.fetch(&Request::get(url)) {
+            Err(Error::Network { .. } | Error::Status { status: 500.., .. }) => {
+                thread::sleep(self.retry_pause());
+                self.fetch(&Request::get(url))
+            }
+            result => result,
+        }
+    }
+
+    fn retry_pause(&self) -> Duration {
+        Duration::from_secs(4)
+    }
 }
 
 /// The real client. It waits between requests, so that a catalogue download does not load the store.
@@ -157,6 +172,7 @@ impl Http for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     struct Always(u16);
     impl Http for Always {
@@ -185,6 +201,29 @@ mod tests {
             Always(200).fetch(&request).unwrap().header("cart-token"),
             Some("t")
         );
+    }
+
+    #[test]
+    fn reads_a_second_time_after_a_store_error_only() {
+        struct Failing(u16, AtomicU32);
+        impl Http for Failing {
+            fn send(&self, _: &Request) -> Result<Response> {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                Ok(Response {
+                    status: self.0,
+                    headers: vec![],
+                    body: String::new(),
+                })
+            }
+            fn retry_pause(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+        for (status, requests) in [(200, 1), (404, 1), (403, 1), (429, 1), (500, 2), (503, 2)] {
+            let http = Failing(status, AtomicU32::new(0));
+            let _ = http.read("https://store.example/");
+            assert_eq!(http.1.into_inner(), requests, "HTTP {status}");
+        }
     }
 
     #[test]
