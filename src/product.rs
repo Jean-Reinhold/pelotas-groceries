@@ -45,11 +45,6 @@ impl StoreId {
         )
     }
 
-    /// Whether the tool can fill the cart. Stok Center has no cart without a sign-in.
-    pub fn can_fill(self) -> bool {
-        self != StoreId::StokCenter
-    }
-
     /// The store answers only to a browser, so only one job at a time can read it.
     pub fn needs_browser(self) -> bool {
         self.is_live() || self == StoreId::StokCenter

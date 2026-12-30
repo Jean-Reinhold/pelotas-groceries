@@ -15,10 +15,23 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{thread, time::Duration};
 
-const HOST: &str = "https://www.stokonline.com.br";
-const API: &str =
+pub const HOST: &str = "https://www.stokonline.com.br";
+pub const API: &str =
     "https://services.vipcommerce.com.br/api-admin/v1/org/130/filial/1/centro_distribuicao/1/loja";
 const IMAGES: &str = "https://produto-assets-vipcommerce-com-br.br-se1.magaluobjects.com/250x250";
+/// The delivery addresses of the customer. The cart needs only the ID of one.
+pub const ADDRESSES: &str = "https://services.vipcommerce.com.br/api-admin/v1/org/130/filial/1/loja/clientes/enderecos/getEnderecosEntrega";
+/// JavaScript that gives the headers of a request. TOKEN is `vip-token` for a visitor or `cliente-token` for a customer.
+pub const HEADERS: &str = r"const headers = token => ({
+    authorization: 'Bearer ' + (document.cookie.match(RegExp(token + '=[^;]*?(eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+)'))?.[1] ?? ''),
+    'sessao-id': decodeURIComponent(document.cookie.match(/sessao-id=([^;]*)/)?.[1] ?? ''),
+    domainkey: 'stokonline.com.br', organizationid: '130', 'content-type': 'application/json'})";
+/// JavaScript that gives true only when a customer is signed in. The store refuses this request from a visitor.
+pub const SIGNED_IN: &str = r"location.host === 'www.stokonline.com.br' && /cliente-token=/.test(document.cookie) &&
+    fetch('https://services.vipcommerce.com.br/api-admin/v1/org/130/filial/1/loja/clientes/enderecos/getEnderecosEntrega', {headers: {
+        authorization: 'Bearer ' + (document.cookie.match(/cliente-token=[^;]*?(eyJ[\w-]+\.[\w-]+\.[\w-]+)/)?.[1] ?? ''),
+        'sessao-id': decodeURIComponent(document.cookie.match(/sessao-id=([^;]*)/)?.[1] ?? ''),
+        domainkey: 'stokonline.com.br', organizationid: '130'}}).then(answer => answer.ok)";
 const PAUSE: Duration = Duration::from_millis(750);
 
 #[derive(Deserialize)]
@@ -132,10 +145,8 @@ impl<'a> Stok<'a> {
     fn read_json(&mut self, path: &str) -> Result<Value> {
         let mut answer = self.browser.run(&format!(
             "(async () => {{
-                const cookie = name => decodeURIComponent(document.cookie.split('; ').find(c => c.startsWith(name + '='))?.slice(name.length + 1) ?? '')
-                const answer = await fetch({}, {{headers: {{
-                    authorization: 'Bearer ' + (cookie('vip-token').match(/eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+/)?.[0] ?? ''),
-                    'sessao-id': cookie('sessao-id'), domainkey: 'stokonline.com.br', organizationid: '130', 'content-type': 'application/json'}}}})
+                {HEADERS}
+                const answer = await fetch({}, {{headers: headers('vip-token')}})
                 return {{status: answer.status, body: answer.ok ? await answer.json() : null}}
             }})()",
             json!(format!("{API}{path}"))

@@ -3,7 +3,7 @@
 //! The user signs in on the page of the store, in the Chrome window of this tool. The tool never asks for a
 //! password and never reads who is signed in. It only checks whether somebody is.
 
-use crate::{browser::Browser, error::Result, product::StoreId};
+use crate::{browser::Browser, error::Result, product::StoreId, store::stok};
 use std::{
     io::{BufRead, Write},
     thread,
@@ -21,7 +21,7 @@ pub struct Account {
 }
 
 /// Treichel and Nicolini fill a cart without an account.
-pub const ACCOUNTS: [Account; 2] = [
+pub const ACCOUNTS: [Account; 3] = [
     Account {
         name: "Guanabara",
         url: "https://smguanabaraonline.com.br/",
@@ -41,6 +41,13 @@ pub const ACCOUNTS: [Account; 2] = [
         // The page with the orders sends a visitor to the login page. The script does not read the page.
         check: "location.host === 'www.compreperuzzo.com.br' && fetch('/pelotas/conta/pedidos')
             .then(answer => answer.ok && !answer.url.includes('/conta/login'))",
+    },
+    Account {
+        name: "Stok Center",
+        url: stok::HOST,
+        login: "https://www.stokonline.com.br/login",
+        stores: &[StoreId::StokCenter],
+        check: stok::SIGNED_IN,
     },
 ];
 
@@ -173,7 +180,8 @@ mod tests {
             [
                 StoreId::GuanabaraDomPedro,
                 StoreId::GuanabaraDAlmeida,
-                StoreId::Peruzzo
+                StoreId::Peruzzo,
+                StoreId::StokCenter
             ]
         );
     }

@@ -5,7 +5,7 @@ use groceries::{
     approval::FillState,
     browser::Browser,
     candidates::{self, Match},
-    carts::{GuanabaraCart, NicoliniCart, PeruzzoCart, TreichelCart},
+    carts::{GuanabaraCart, NicoliniCart, PeruzzoCart, StokCart, TreichelCart},
     catalog::Catalog,
     compare::{Comparison, Gap, Order, Plan, active_clubs},
     db::{Db, now},
@@ -961,10 +961,10 @@ fn run_setup(db: &Db, check: bool) -> Result<()> {
         let signed_in = setup::sign_in(account.name, &mut input, &mut output, || {
             account.is_signed_in(&mut browser)
         })?;
-        if signed_in && account.stores.contains(&StoreId::Peruzzo) {
+        if signed_in {
             // The rest of the setup works without this fee.
-            if let Err(error) = read_peruzzo(db, &mut browser) {
-                eprintln!("Peruzzo: {error}");
+            if let Err(error) = read_account(db, account.stores[0], &mut browser) {
+                eprintln!("{}: {error}", account.name);
             }
         }
     }
@@ -997,22 +997,26 @@ fn login(db: &Db, store: StoreId, wait: u64) -> Result<()> {
         }
     }
     println!("{}: signed in.", account.name);
-    if store == StoreId::Peruzzo {
-        read_peruzzo(db, &mut browser)?;
-    }
-    Ok(())
+    read_account(db, store, &mut browser)
 }
 
 /// Saves what only the account of the user shows: the fee for its address, and the club prices.
-fn read_peruzzo(db: &Db, browser: &mut Browser) -> Result<()> {
-    let delivery = PeruzzoCart::open(browser)?.delivery(None)?;
-    db.set_delivery(StoreId::Peruzzo, &delivery)?;
-    // The store gives the club price to every customer who is signed in.
+fn read_account(db: &Db, store: StoreId, browser: &mut Browser) -> Result<()> {
+    let (delivery, arrives) = match store {
+        StoreId::Peruzzo => (PeruzzoCart::open(browser)?.delivery(None)?, None),
+        StoreId::StokCenter => StokCart::open(browser)?.delivery(1)?,
+        _ => return Ok(()),
+    };
+    db.set_delivery(store, &delivery)?;
+    if let Some(arrives) = arrives {
+        db.set_arrival(store, &arrives)?;
+    }
+    // Both stores give the club price to every customer who is signed in.
     let mut clubs = db.clubs()?;
-    clubs.insert(StoreId::Peruzzo);
+    clubs.insert(store);
     db.set_clubs(&clubs)?;
     println!(
-        "Peruzzo: delivery to the address of your account costs {}, for orders from {}.",
+        "{store}: delivery to the address of your account costs {}, for orders from {}.",
         delivery.fee, delivery.minimum
     );
     Ok(())
@@ -1076,15 +1080,11 @@ fn fill_carts(db: &Db, wait: u64) -> Result<()> {
 }
 
 fn fill_cart(db: &Db, order: &Order, items: &[Item]) -> Result<String> {
-    if !order.store.can_fill() {
-        return Err(Error::input(
-            "the tool cannot fill this cart yet. Click the product names on the page, and add them on the website of the store",
-        ));
-    }
     let host = match order.store {
         StoreId::Treichel => "delivery.atacadotreichel.com.br",
         StoreId::Nicolini => "pelotas.supernicolini.com.br",
         StoreId::Peruzzo => "www.compreperuzzo.com.br",
+        StoreId::StokCenter => "www.stokonline.com.br",
         _ => "smguanabaraonline.com.br",
     };
     let mut browser = open_browser(Some(host))?;
@@ -1100,6 +1100,7 @@ fn fill_and_show(db: &Db, browser: &mut Browser, order: &Order, items: &[Item]) 
         StoreId::Treichel => Box::new(TreichelCart::open(browser, http, db.cep()?)?),
         StoreId::Nicolini => Box::new(NicoliniCart::open(browser, db.neighbourhood()?)?),
         StoreId::Peruzzo => Box::new(PeruzzoCart::open(browser)?),
+        StoreId::StokCenter => Box::new(StokCart::open(browser)?),
         branch => Box::new(GuanabaraCart::open(browser, branch)?),
     };
     let mut message = fill::fill(cart.as_mut(), items)?;

@@ -11,7 +11,10 @@ use crate::{
     money::Money,
     optimize::Delivery,
     product::StoreId,
-    store::guanabara::{choose_branch, shop_id},
+    store::{
+        guanabara::{choose_branch, shop_id},
+        stok,
+    },
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -298,6 +301,99 @@ impl Cart for PeruzzoCart<'_> {
 
     fn show(&mut self) -> Result<()> {
         self.browser.go(PERUZZO_CART)
+    }
+}
+
+/// Stok Center keeps the cart with the account, so the user has to be signed in.
+pub struct StokCart<'a> {
+    browser: &'a mut Browser,
+}
+
+/// The page with the cart. The checkout comes after it.
+const STOK_CART: &str = "https://www.stokonline.com.br/carrinho";
+
+/// Asks the store in the page, as the customer. The script gives back only products, amounts and delivery services.
+fn stok_shop<T: DeserializeOwned>(browser: &mut Browser, body: &str) -> Result<T> {
+    ask(
+        browser,
+        &format!(
+            "{}
+            const shop = async (url, options) => (await json(url, {{headers: headers('cliente-token'), ...options}})).data
+            {body}",
+            stok::HEADERS
+        ),
+    )
+}
+
+impl<'a> StokCart<'a> {
+    pub fn open(browser: &'a mut Browser) -> Result<Self> {
+        browser.go(stok::HOST)?;
+        match browser.wait_for(stok::SIGNED_IN, Duration::from_secs(15))? {
+            Some(_) => Ok(StokCart { browser }),
+            None => Err(Error::input(
+                "nobody is signed in to Stok Center. Run: groceries login stok-center",
+            )),
+        }
+    }
+
+    /// The fee and the first delivery window for the address of the account, for an order of this many units.
+    pub fn delivery(&mut self, units: u32) -> Result<(Delivery, Option<String>)> {
+        let services: Value = stok_shop(
+            self.browser,
+            &format!(
+                "const addresses = await shop('{}')
+                const address = addresses.find(address => address.principal) ?? addresses[0]
+                if (!address) throw Error('the account has no address. Add one on the website')
+                const services = await shop('{}/compras/checkout/calcular_frete/endereco/' + address.id + '/total_itens/{units}?peso_itens=0&tipo_cliente=1')
+                return services.map(({{frete, retirada_loja, exclusivo_televendas, data_entrega}}) => ({{frete, retirada_loja, exclusivo_televendas, data_entrega}}))",
+                stok::ADDRESSES,
+                stok::API
+            ),
+        )?;
+        delivery::stok(&services)
+    }
+}
+
+impl Cart for StokCart<'_> {
+    fn read(&mut self) -> Result<HeldItems> {
+        // A set of products has no product ID of its own.
+        let rows = stok_shop(
+            self.browser,
+            &format!(
+                "const cart = await shop('{}/carrinhos')
+                return (cart?.itens ?? []).map(item => ({{sku: item.tipo === 1 ? String(item.produto_id) : 'set ' + item.item_id,
+                    amount: item.quantidade * 1000, total: Math.round(item.preco * item.quantidade * 100)}}))",
+                stok::API
+            ),
+        )?;
+        Ok(held(rows))
+    }
+
+    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
+        let id: u64 = item
+            .product
+            .sku
+            .parse()
+            .map_err(|_| Error::data("the Stok Center SKU is not a number"))?;
+        let data = json!({"mercadoria_id": id, "quantidade": item.packs, "tipo": 1});
+        stok_shop::<bool>(
+            self.browser,
+            &format!(
+                "await shop('{}/carrinhos/atualizar_item/omnichannel', {{method: 'POST', body: JSON.stringify({data})}})
+                return true",
+                stok::API
+            ),
+        )?;
+        Ok(())
+    }
+
+    fn fee(&mut self, items: &[Item]) -> Result<Option<Money>> {
+        let units = items.iter().map(|item| item.packs).sum();
+        Ok(Some(self.delivery(units)?.0.fee))
+    }
+
+    fn show(&mut self) -> Result<()> {
+        self.browser.go(STOK_CART)
     }
 }
 

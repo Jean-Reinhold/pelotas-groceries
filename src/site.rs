@@ -84,12 +84,6 @@ pub fn data(db: &Db) -> Result<Value> {
     );
     data["fills"] = json!(db.fills()?);
     data["arrivals"] = json!(db.arrivals()?);
-    data["by_hand"] = json!(
-        StoreId::ALL
-            .iter()
-            .filter(|store| !store.can_fill())
-            .collect::<Vec<_>>()
-    );
     data["open_clubs"] = json!(
         StoreId::ALL
             .iter()
@@ -349,7 +343,6 @@ mod tests {
         );
         assert_eq!(data["plans"][0]["total"], 2934);
         assert_eq!(data["names"]["nicolini"], "Nicolini");
-        assert_eq!(data["by_hand"], json!(["stok-center"]));
     }
 
     #[test]
