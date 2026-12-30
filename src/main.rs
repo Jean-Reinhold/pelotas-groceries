@@ -963,7 +963,7 @@ fn run_setup(db: &Db, check: bool) -> Result<()> {
         })?;
         if signed_in {
             // The rest of the setup works without this fee.
-            if let Err(error) = read_account(db, account.stores[0], &mut browser) {
+            if let Err(error) = read_account(db, account.stores, &mut browser) {
                 eprintln!("{}: {error}", account.name);
             }
         }
@@ -997,32 +997,38 @@ fn login(db: &Db, store: StoreId, wait: u64) -> Result<()> {
         }
     }
     println!("{}: signed in.", account.name);
-    read_account(db, store, &mut browser)
+    read_account(db, account.stores, &mut browser)
 }
 
 /// Saves what only the account of the user shows: the fee for its address, and the club prices.
-fn read_account(db: &Db, store: StoreId, browser: &mut Browser) -> Result<()> {
-    let (delivery, arrives) = match store {
-        StoreId::Peruzzo => (PeruzzoCart::open(browser)?.delivery(None)?, None),
-        StoreId::StokCenter => StokCart::open(browser)?.delivery(1)?,
-        _ => return Ok(()),
-    };
-    db.set_delivery(store, &delivery)?;
-    if let Some(arrives) = arrives {
-        db.set_arrival(store, &arrives)?;
+fn read_account(db: &Db, stores: &[StoreId], browser: &mut Browser) -> Result<()> {
+    for &store in stores {
+        let (delivery, arrives) = match store {
+            StoreId::Peruzzo => (PeruzzoCart::open(browser)?.delivery(None)?, None),
+            StoreId::StokCenter => StokCart::open(browser)?.delivery(1)?,
+            _ => match GuanabaraCart::open(browser, store)?.delivery()? {
+                Some(found) => found,
+                None => return Err(Error::data("the page of Guanabara lost the sign-in")),
+            },
+        };
+        db.set_delivery(store, &delivery)?;
+        // An old time is worse than none, so this also clears it.
+        db.set_arrival(store, arrives.as_deref().unwrap_or_default())?;
+        if !store.club_is_open() {
+            // Peruzzo and Stok Center give the club price to every customer who is signed in.
+            let mut clubs = db.clubs()?;
+            clubs.insert(store);
+            db.set_clubs(&clubs)?;
+        }
+        let from = match delivery.minimum {
+            Money::ZERO => String::new(),
+            minimum => format!(", for orders from {minimum}"),
+        };
+        println!(
+            "{store}: delivery to the address of your account costs {}{from}.",
+            delivery.fee
+        );
     }
-    // Both stores give the club price to every customer who is signed in.
-    let mut clubs = db.clubs()?;
-    clubs.insert(store);
-    db.set_clubs(&clubs)?;
-    let from = match delivery.minimum {
-        Money::ZERO => String::new(),
-        minimum => format!(", for orders from {minimum}"),
-    };
-    println!(
-        "{store}: delivery to the address of your account costs {}{from}.",
-        delivery.fee
-    );
     Ok(())
 }
 

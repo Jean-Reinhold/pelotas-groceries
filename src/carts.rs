@@ -397,14 +397,36 @@ impl Cart for StokCart<'_> {
     }
 }
 
-/// Guanabara keeps the cart of a visitor in the page, so this uses the buttons of the shop.
-/// Both branches share this cart.
+/// Guanabara keeps the cart of a visitor in the page, where both branches share it. A customer has one cart per branch
+/// with the account. This uses the buttons of the shop, because they work for both.
 pub struct GuanabaraCart<'a> {
     browser: &'a mut Browser,
     branch: StoreId,
 }
 
 const GUANABARA: &str = "https://smguanabaraonline.com.br/";
+
+/// True when a customer is signed in. The page renews this cookie by itself.
+const GUANABARA_CUSTOMER: &str = "/(^|; )at=/.test(document.cookie)";
+
+/// Asks the store in the page, as the customer. The script asks only for products, amounts, delivery windows and the
+/// ID of the address.
+fn guanabara_shop<T: DeserializeOwned>(browser: &mut Browser, body: &str) -> Result<T> {
+    ask(
+        browser,
+        &format!(
+            "const shop = async (query, variables) => {{
+                const token = decodeURIComponent(document.cookie.match(/(?:^|; )at=([^;]*)/)?.[1] ?? '')
+                const answer = await json('https://api.smguanabaraonline.com.br/storefront/graphql', {{method: 'POST',
+                    headers: {{'Content-Type': 'application/json', Authorization: 'Bearer ' + token, sessionId: window.SESSION_ID}},
+                    body: JSON.stringify({{query, variables}})}})
+                if (answer.errors) throw Error(answer.errors[0].message)
+                return answer.data
+            }}
+            {body}"
+        ),
+    )
+}
 
 /// Finds a button and gives the point to click. Closes a notice that covers it, and refuses optional cookies.
 /// FIND is JavaScript that picks one of the visible `buttons`.
@@ -445,6 +467,30 @@ impl<'a> GuanabaraCart<'a> {
         Ok(GuanabaraCart { browser, branch })
     }
 
+    /// The fee and the first free window for the address of the account. None when nobody is signed in.
+    pub fn delivery(&mut self) -> Result<Option<(Delivery, Option<String>)>> {
+        let answer: Option<(Value, Value)> = guanabara_shop(
+            self.browser,
+            &format!(
+                "if (!{GUANABARA_CUSTOMER}) return null
+                const storeId = '{}'
+                const {{customerViewer}} = await shop(`query Area($storeId: ID!) {{ customerViewer {{ id defaultAddress {{ id
+                    deliveryArea(storeId: $storeId) {{ id price minFreeDeliveryPerArea {{ active minOrderValueFreeDelivery }}
+                        deliveryFeePerArea {{ active deliveryFee }} }} }} }} }}`, {{storeId}})
+                const address = customerViewer?.defaultAddress
+                if (!address) throw Error('the account has no address. Add one on the website')
+                const {{publicViewer}} = await shop(`query Windows($storeId: ID!, $addressId: ID, $deliveryType: DeliveryType!) {{
+                    publicViewer(storeId: $storeId) {{ id schedules(storeId: $storeId, addressId: $addressId, deliveryType: $deliveryType) {{
+                        date schedules {{ endTime disabled }} }} }} }}`, {{storeId, addressId: address.id, deliveryType: 'DELIVERY'}})
+                return [address.deliveryArea, publicViewer.schedules ?? []]",
+                shop_id(self.branch)
+            ),
+        )?;
+        answer
+            .map(|(area, days)| delivery::guanabara(self.branch, &area, &days))
+            .transpose()
+    }
+
     fn click(&mut self, find: &str) -> Result<()> {
         let found = self.browser.wait_for(&point(find), PATIENCE)?;
         let (x, y) = found
@@ -465,10 +511,16 @@ impl Cart for GuanabaraCart<'_> {
 
     fn read(&mut self) -> Result<HeldItems> {
         let shop = shop_id(self.branch);
-        let rows = ask(
+        let rows = guanabara_shop(
             self.browser,
             &format!(
-                "const cart = JSON.parse(localStorage.getItem('cart') ?? 'null')
+                "if ({GUANABARA_CUSTOMER}) {{
+                    const {{customerViewer}} = await shop(`query Cart($storeId: ID!) {{ customerViewer {{ id
+                        customerCart(storeId: $storeId) {{ id items {{ id quantity total product {{ id }} }} }} }} }}`, {{storeId: '{shop}'}})
+                    return (customerViewer.customerCart?.items ?? []).map(item => ({{sku: String(item.product.id),
+                        amount: Math.round(item.quantity * 1000), total: Math.round(item.total * 100)}}))
+                }}
+                const cart = JSON.parse(localStorage.getItem('cart') ?? 'null')
                 if (!cart?.items?.length) return []
                 if (String(cart.storeId) !== '{shop}') throw Error('the cart belongs to another branch of Guanabara. Empty it on the website first')
                 return cart.items.map(item => ({{sku: String(item.product.id), amount: Math.round(item.quantity * 1000), total: Math.round(item.total * 100)}}))"
@@ -502,6 +554,13 @@ impl Cart for GuanabaraCart<'_> {
         } else {
             Err(Error::data("the shop did not take the quantity"))
         }
+    }
+
+    fn fee(&mut self, items: &[Item]) -> Result<Option<Money>> {
+        let order: Money = items.iter().map(|item| item.total).sum();
+        Ok(self
+            .delivery()?
+            .and_then(|(delivery, _)| delivery.cost(order)))
     }
 
     fn show(&mut self) -> Result<()> {
