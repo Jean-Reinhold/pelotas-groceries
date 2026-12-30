@@ -947,9 +947,15 @@ fn run_setup(db: &Db, check: bool) -> Result<()> {
     println!();
     let mut browser = open_browser(None)?;
     for account in &setup::ACCOUNTS {
-        setup::sign_in(account.name, &mut input, &mut output, || {
+        let signed_in = setup::sign_in(account.name, &mut input, &mut output, || {
             account.is_signed_in(&mut browser)
         })?;
+        if signed_in && account.stores.contains(&StoreId::Peruzzo) {
+            // The rest of the setup works without this fee.
+            if let Err(error) = read_peruzzo(db, &mut browser) {
+                eprintln!("Peruzzo: {error}");
+            }
+        }
     }
     // A clean exit of Chrome saves the sign-in.
     drop(browser);
@@ -958,7 +964,7 @@ fn run_setup(db: &Db, check: bool) -> Result<()> {
     address(db, None, None)
 }
 
-fn login(store: StoreId, wait: u64) -> Result<()> {
+fn login(db: &Db, store: StoreId, wait: u64) -> Result<()> {
     let account = setup::ACCOUNTS
         .iter()
         .find(|account| account.stores.contains(&store));
@@ -980,6 +986,24 @@ fn login(store: StoreId, wait: u64) -> Result<()> {
         }
     }
     println!("{}: signed in.", account.name);
+    if store == StoreId::Peruzzo {
+        read_peruzzo(db, &mut browser)?;
+    }
+    Ok(())
+}
+
+/// Saves what only the account of the user shows: the fee for its address, and the club prices.
+fn read_peruzzo(db: &Db, browser: &mut Browser) -> Result<()> {
+    let delivery = PeruzzoCart::open(browser)?.delivery(None)?;
+    db.set_delivery(StoreId::Peruzzo, &delivery)?;
+    // The store gives the club price to every customer who is signed in.
+    let mut clubs = db.clubs()?;
+    clubs.insert(StoreId::Peruzzo);
+    db.set_clubs(&clubs)?;
+    println!(
+        "Peruzzo: delivery to the address of your account costs {}, for orders from {}.",
+        delivery.fee, delivery.minimum
+    );
     Ok(())
 }
 
@@ -1168,7 +1192,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Serve => serve(&db),
         Command::Setup { check } => run_setup(&db, check),
         Command::Refresh { stores } => refresh_prices(&db, &stores),
-        Command::Login { store, wait } => login(store, wait),
+        Command::Login { store, wait } => login(&db, store, wait),
         Command::Fill { wait } => fill_carts(&db, wait),
     }
 }
