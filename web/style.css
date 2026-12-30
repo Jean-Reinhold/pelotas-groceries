@@ -20,12 +20,12 @@ section { margin-bottom: 36px; }
 #status, .muted { color: var(--muted); margin: 0; font-size: .9rem; }
 .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-#plans { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
-#plans button { width: 100%; height: 100%; display: grid; gap: 4px; align-content: start; text-align: left; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; cursor: pointer; }
-#plans button:hover { border-color: var(--accent); }
-#plans button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-#plans button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
-#plans .total { font-size: 1.35rem; font-weight: 650; }
+#plans, #incomplete { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+:is(#plans, #incomplete) button { width: 100%; height: 100%; display: grid; gap: 4px; align-content: start; text-align: left; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; cursor: pointer; }
+:is(#plans, #incomplete) button:hover { border-color: var(--accent); }
+:is(#plans, #incomplete) button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+:is(#plans, #incomplete) button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+:is(#plans, #incomplete) .total { font-size: 1.35rem; font-weight: 650; }
 .warn { color: var(--warn); font-size: .9rem; }
 
 #notes { margin: 0 0 12px; }
@@ -50,3 +50,8 @@ th { font-weight: 600; }
 td small { display: block; color: var(--muted); max-width: 190px; margin-left: auto; }
 td.low { background: var(--accent-soft); font-weight: 650; }
 td.low small { font-weight: 400; }
+#incomplete-box { margin-top: 20px; }
+#incomplete-box h3 { font-size: 1rem; margin: 0; }
+#incomplete-box p { margin: 2px 0 10px; }
+#incomplete .total { font-size: 1rem; color: var(--warn); }
+.note { display: block; }

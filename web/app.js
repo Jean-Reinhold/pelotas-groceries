@@ -15,9 +15,10 @@ const names = plan => plan.orders.map(order => data.names[order.store]).join(' +
 const lineName = id => data.lines.find(line => line.id === id)?.name ?? `linha ${id}`
 
 function planCard(plan) {
+  // Without the delivery fee, the total says nothing about the price of the order.
   const button = el('button', {type: 'button'},
     el('span', {textContent: names(plan)}),
-    el('span', {className: 'total num', textContent: money(plan.total) + (plan.delivery_known ? '' : ' + frete')}),
+    el('span', {className: 'total num', textContent: plan.delivery_known ? money(plan.total) : 'frete desconhecido'}),
     el('span', {className: 'muted', textContent: plan.orders.length === 1 ? '1 pedido' : `${plan.orders.length} pedidos`}),
     plan.missing.length ? el('span', {className: 'warn', textContent: `Falta: ${plan.missing.map(lineName).join(', ')}`}) : null)
   button.setAttribute('aria-pressed', key(plan) === selected)
@@ -27,14 +28,15 @@ function planCard(plan) {
 
 function orderCard(order) {
   const items = order.lines.map(item => {
-    const {product} = data.lines.find(line => line.id === item.line).choices[order.store]
+    const {product, note} = data.lines.find(line => line.id === item.line).choices[order.store]
     const image = web(product.image)
     const link = web(product.url)
     return el('li', {},
       image ? el('img', {src: image, alt: '', loading: 'lazy'}) : el('span', {className: 'noimg'}),
       el('span', {},
         link ? el('a', {href: link, target: '_blank', rel: 'noreferrer', textContent: product.name}) : product.name,
-        el('span', {className: 'muted num', textContent: ` ${item.packs} × ${money(item.price)}`})),
+        el('span', {className: 'muted num', textContent: ` ${item.packs} × ${money(item.price)}`}),
+        note ? el('span', {className: 'warn note', textContent: `Diferente do pedido: ${note}`}) : null),
       el('span', {className: 'num', textContent: money(item.total)}))
   })
   const row = (name, value, className = '') => [el('dt', {className, textContent: name}), el('dd', {className: `num ${className}`, textContent: value})]
@@ -44,7 +46,7 @@ function orderCard(order) {
     el('dl', {},
       ...row('Produtos', money(order.items)),
       ...row('Entrega', order.delivery == null ? 'a confirmar' : order.delivery ? money(order.delivery) : 'grátis'),
-      ...row('Total', money(order.items + (order.delivery ?? 0)), 'sum')))
+      ...row('Total', order.delivery == null ? 'a confirmar' : money(order.items + order.delivery), 'sum')))
 }
 
 function matrix() {
@@ -60,7 +62,8 @@ function matrix() {
         if (costs[i] == null) return el('td', {className: 'muted', textContent: !choice ? 'a decidir' : choice.product ? 'indisponível' : 'não tem'})
         return el('td', {className: costs[i] === low ? 'low' : ''},
           el('span', {className: 'num', textContent: money(costs[i])}),
-          el('small', {textContent: `${choice.packs} × ${choice.product.name}`}))
+          el('small', {textContent: `${choice.packs} × ${choice.product.name}`}),
+          choice.note ? el('small', {className: 'warn', textContent: `Diferente: ${choice.note}`}) : null)
       }))
   })
   $('matrix').replaceChildren(el('thead', {}, head), el('tbody', {}, ...rows))
@@ -69,9 +72,12 @@ function matrix() {
 function render() {
   // The best plans, and always each store alone.
   const plans = data.plans.filter((plan, i) => i < 6 || plan.orders.length === 1)
-  const plan = data.plans.find(plan => key(plan) === selected) ?? data.plans[0]
+  const open = data.incomplete.filter(plan => plan.orders.length === 1)
+  const plan = [...data.plans, ...data.incomplete].find(plan => key(plan) === selected) ?? data.plans[0] ?? open[0]
   selected = plan && key(plan)
   $('plans').replaceChildren(...plans.map(planCard))
+  $('incomplete').replaceChildren(...open.map(planCard))
+  $('incomplete-box').hidden = !open.length
   $('orders').replaceChildren(...(plan?.orders ?? []).map(orderCard))
   const single = data.plans.find(other => other.orders.length === 1 && !other.missing.length)
   const saved = plan && single && !plan.missing.length && plan.delivery_known && single.delivery_known ? single.total - plan.total : 0
@@ -86,7 +92,7 @@ async function update() {
     if (text !== shown) {
       shown = text
       data = JSON.parse(text)
-      const ready = data.plans?.length > 0
+      const ready = data.plans?.length > 0 || data.incomplete?.length > 0
       document.querySelector('main').hidden = !ready
       if (ready) render()
       $('status').textContent = data.message ?? `${data.lines.length} itens. Atualizado às ${new Date().toLocaleTimeString('pt-BR')}`
