@@ -50,6 +50,11 @@ pub trait Cart {
         Ok(None)
     }
 
+    /// What the user still has to do in the cart.
+    fn advice(&self) -> &'static str {
+        ""
+    }
+
     /// Shows the cart to the user.
     fn show(&mut self) -> Result<()>;
 }

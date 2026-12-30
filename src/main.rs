@@ -899,7 +899,12 @@ fn fill_cart(db: &Db, order: &Order, items: &[Item]) -> Result<String> {
             "this version cannot fill the cart of Peruzzo. Add the products on its website",
         ));
     }
-    let mut browser = Browser::open(&data_folder()?.join("chrome"))?;
+    let host = match order.store {
+        StoreId::Treichel => "delivery.atacadotreichel.com.br",
+        StoreId::Nicolini => "pelotas.supernicolini.com.br",
+        _ => "smguanabaraonline.com.br",
+    };
+    let mut browser = Browser::open_for(&data_folder()?.join("chrome"), Some(host))?;
     let result = fill_and_show(db, &mut browser, order, items);
     // The user goes on in this window. After a failure, the user can see what happened.
     browser.leave_open();
@@ -921,6 +926,7 @@ fn fill_and_show(db: &Db, browser: &mut Browser, order: &Order, items: &[Item]) 
         (Ok(Some(_)), _) => {}
         _ => message += " Check the delivery fee before you pay.",
     }
+    message += cart.advice();
     cart.show()?;
     Ok(message)
 }

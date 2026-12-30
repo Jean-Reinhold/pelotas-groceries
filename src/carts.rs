@@ -152,6 +152,10 @@ impl<'a> NicoliniCart<'a> {
 }
 
 impl Cart for NicoliniCart<'_> {
+    fn advice(&self) -> &'static str {
+        " Choose your neighbourhood there, because the store selects another one."
+    }
+
     fn read(&mut self) -> Result<HeldItems> {
         let rows = ask(
             self.browser,
@@ -306,7 +310,20 @@ impl Cart for GuanabaraCart<'_> {
 
     fn show(&mut self) -> Result<()> {
         self.browser.go(GUANABARA)?;
-        self.click("buttons.find(button => /Ver carrinho/.test(button.innerText))")
+        // A notice can open over the cart panel, so check that the panel is there.
+        for _ in 0..4 {
+            self.click("buttons.find(button => /Ver carrinho/.test(button.innerText))")?;
+            let open = "[...document.querySelectorAll('button')].some(button => button.offsetParent && /Finalizar compra/.test(button.innerText))";
+            if self
+                .browser
+                .wait_for(open, Duration::from_secs(3))?
+                .is_some()
+            {
+                return Ok(());
+            }
+        }
+        // The cart is right. Only the panel stayed closed, and the user can open it.
+        Ok(())
     }
 }
 
