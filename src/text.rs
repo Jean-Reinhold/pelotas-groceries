@@ -95,6 +95,55 @@ fn singular(word: &str) -> String {
     }
 }
 
+/// The keys of a text. Sizes get one form, so "1 litro", "1l" and "1000ml" are equal.
+pub fn words(text: &str) -> Vec<String> {
+    let folded = fold(text);
+    let mut parts = folded.split_ascii_whitespace().peekable();
+    let mut out = Vec::new();
+    while let Some(part) = parts.next() {
+        let digits = part.len()
+            - part
+                .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
+                .len();
+        let (number, mut unit) = part.split_at(digits);
+        if unit.is_empty()
+            && let Some(next) = parts.next_if(|next| unit_factor(next).is_some())
+        {
+            unit = next;
+        }
+        if !number.is_empty()
+            && let Some((factor, symbol)) = unit_factor(unit)
+            && let Ok(amount) = number.parse::<f64>()
+        {
+            out.push(format!(
+                "={}{symbol}",
+                (amount * factor * 1000.0).round() / 1000.0
+            ));
+        } else if unit.is_empty() {
+            out.push(number.to_string());
+        } else if !STOP.contains(&part) {
+            out.push(key(part));
+        }
+    }
+    out.retain(|word| !word.is_empty());
+    out
+}
+
+const STOP: [&str; 22] = [
+    "a", "o", "as", "os", "e", "de", "da", "do", "das", "dos", "em", "no", "na", "nos", "nas",
+    "ao", "para", "pra", "p", "c", "por", "aprox",
+];
+
+fn unit_factor(unit: &str) -> Option<(f64, &'static str)> {
+    match unit {
+        "kg" | "kilo" | "kilos" | "quilo" | "quilos" => Some((1000.0, "g")),
+        "g" | "gr" | "grs" | "grama" | "gramas" => Some((1.0, "g")),
+        "l" | "lt" | "lts" | "litro" | "litros" => Some((1000.0, "ml")),
+        "ml" => Some((1.0, "ml")),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +175,19 @@ mod tests {
             assert_eq!(key(a), key(b), "{a} and {b}");
         }
         assert_ne!(key("carne"), key("carvao"));
+    }
+
+    #[test]
+    fn gives_equal_sizes_one_form() {
+        for text in [
+            "leite 1 litro",
+            "Leite 1L",
+            "leite 1000ml",
+            "leite de 1,0 lt",
+        ] {
+            assert_eq!(words(text), ["lete", "=1000ml"], "{text}");
+        }
+        assert_eq!(words("arroz 5 quilos"), words("Arroz 5kg"));
+        assert_eq!(words("leite 1l + 2 ovos"), ["lete", "=1000ml", "2", "ovo"]);
     }
 }
