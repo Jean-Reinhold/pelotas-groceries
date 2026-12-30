@@ -7,8 +7,15 @@ Your agent runs these commands, and you can run them too. `groceries help COMMAN
 ```bash
 groceries setup            # your area and your sign-ins. Run it in your own terminal
 groceries setup --check    # which stores have a sign-in
+groceries login peruzzo    # sign in on the page of the store, and read your delivery fee
 groceries sync             # download catalogues that are older than 7 days
 groceries stores           # products and age of each catalogue
+```
+
+The tool opens its own Chrome window. To use a Chrome where you are already signed in, start that Chrome for programs and give its address. It must be on your computer:
+
+```bash
+GROCERIES_CHROME_URL=http://127.0.0.1:9222 groceries fill
 ```
 
 ## Write the list
