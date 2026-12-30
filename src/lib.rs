@@ -1,1 +1,3 @@
 //! Compares grocery carts across the online supermarkets of Pelotas, Brazil.
+
+pub mod money;
