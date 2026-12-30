@@ -44,7 +44,7 @@ impl Db {
                 "'{cep}' is not a CEP. Use a value such as 96010-300"
             )));
         }
-        self.forget_deliveries()?;
+        self.forget_delivery(StoreId::Treichel)?;
         self.set_setting("cep", &digits)
     }
 
@@ -54,7 +54,7 @@ impl Db {
     }
 
     pub fn set_neighbourhood(&self, name: &str) -> Result<()> {
-        self.forget_deliveries()?;
+        self.forget_delivery(StoreId::Nicolini)?;
         self.set_setting("neighbourhood", name.trim())
     }
 
@@ -133,9 +133,11 @@ impl Db {
         Ok(())
     }
 
-    fn forget_deliveries(&self) -> Result<()> {
-        self.lock()
-            .execute_batch("DELETE FROM delivery; DELETE FROM arrival;")?;
+    /// Forgets what the store charged for an old area. The other stores use the address of the account.
+    fn forget_delivery(&self, store: StoreId) -> Result<()> {
+        let db = self.lock();
+        db.execute("DELETE FROM delivery WHERE store = ?", [store.slug()])?;
+        db.execute("DELETE FROM arrival WHERE store = ?", [store.slug()])?;
         Ok(())
     }
 }
@@ -163,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn forgets_the_fees_of_an_old_address() {
+    fn forgets_only_the_fee_that_depends_on_the_old_area() {
         let db = Db::in_memory().unwrap();
         let fee = Delivery {
             fee: Money(990),
@@ -173,8 +175,18 @@ mod tests {
         };
         db.set_delivery(StoreId::Treichel, &fee).unwrap();
         assert_eq!(db.deliveries().unwrap(), [(StoreId::Treichel, fee)].into());
+        db.set_delivery(StoreId::Nicolini, &fee).unwrap();
+        db.set_delivery(StoreId::StokCenter, &fee).unwrap();
         db.set_neighbourhood("Centro").unwrap();
-        assert!(db.deliveries().unwrap().is_empty());
+        assert_eq!(
+            db.deliveries().unwrap(),
+            [(StoreId::Treichel, fee), (StoreId::StokCenter, fee)].into()
+        );
+        db.set_cep("96010-300").unwrap();
+        assert_eq!(
+            db.deliveries().unwrap(),
+            [(StoreId::StokCenter, fee)].into()
+        );
     }
 
     #[test]
@@ -186,17 +198,17 @@ mod tests {
             "2026-12-31 12:00",
             "2026-12-31T12:0x",
         ] {
-            assert!(db.set_arrival(StoreId::Peruzzo, wrong).is_err(), "{wrong}");
+            assert!(db.set_arrival(StoreId::Treichel, wrong).is_err(), "{wrong}");
         }
-        db.set_arrival(StoreId::Peruzzo, "2026-12-31T12:00")
+        db.set_arrival(StoreId::Treichel, "2026-12-31T12:00")
             .unwrap();
         assert_eq!(
-            db.arrivals().unwrap()[&StoreId::Peruzzo],
+            db.arrivals().unwrap()[&StoreId::Treichel],
             "2026-12-31T12:00"
         );
-        db.set_arrival(StoreId::Peruzzo, "").unwrap();
+        db.set_arrival(StoreId::Treichel, "").unwrap();
         assert!(db.arrivals().unwrap().is_empty());
-        db.set_arrival(StoreId::Peruzzo, "2026-12-31T12:00")
+        db.set_arrival(StoreId::Treichel, "2026-12-31T12:00")
             .unwrap();
         db.set_cep("96010-300").unwrap();
         assert!(db.arrivals().unwrap().is_empty());
