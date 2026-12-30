@@ -1031,10 +1031,14 @@ fn read_account(db: &Db, stores: &[StoreId], browser: &mut Browser) -> Result<()
         let (delivery, arrives) = match store {
             StoreId::Peruzzo => (PeruzzoCart::open(browser)?.delivery(None)?, None),
             StoreId::StokCenter => StokCart::open(browser)?.delivery(1)?,
-            _ => match GuanabaraCart::open(browser, store)?.delivery()? {
-                Some(found) => found,
-                None => return Err(Error::data("the page of Guanabara lost the sign-in")),
-            },
+            // Their fees depend on the area in the settings, and not on an account.
+            StoreId::Treichel | StoreId::Nicolini => continue,
+            StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida => {
+                match GuanabaraCart::open(browser, store)?.delivery()? {
+                    Some(found) => found,
+                    None => return Err(Error::data("the page of Guanabara lost the sign-in")),
+                }
+            }
         };
         db.set_delivery(store, &delivery)?;
         // An old time is worse than none, so this also clears it.

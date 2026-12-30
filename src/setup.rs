@@ -29,8 +29,20 @@ pub struct Account {
     session: &'static [&'static str],
 }
 
-/// Treichel and Nicolini fill a cart without an account.
-pub const ACCOUNTS: [Account; 3] = [
+/// Nicolini fills a cart without an account.
+pub const ACCOUNTS: [Account; 4] = [
+    Account {
+        name: "Treichel",
+        url: "https://delivery.atacadotreichel.com.br/",
+        login: "https://delivery.atacadotreichel.com.br/login",
+        stores: &[StoreId::Treichel],
+        // A visitor can fill a cart too. The cart of a customer has a profile, and the script does not read what is in it.
+        check: "location.host === 'delivery.atacadotreichel.com.br' && fetch('/api/checkout/pub/orderForm')
+            .then(answer => answer.json()).then(form => !!form.clientProfileData)",
+        renew: None,
+        // The number of the cart. Whoever has it can see the address of the customer.
+        session: &["checkout.vtex.com"],
+    },
     Account {
         name: "Guanabara",
         url: "https://smguanabaraonline.com.br/",
@@ -199,6 +211,7 @@ mod tests {
         assert_eq!(
             stores,
             [
+                StoreId::Treichel,
                 StoreId::GuanabaraDomPedro,
                 StoreId::GuanabaraDAlmeida,
                 StoreId::Peruzzo,
