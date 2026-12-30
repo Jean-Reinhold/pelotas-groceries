@@ -61,7 +61,7 @@ function items(plan) {
     : 'You buy the products with a yellow price. Click another photo to buy that item there.'
   $('heads').replaceChildren(el('span', {textContent: count(data.lines.length, 'item')}),
     el('div', {className: 'stores'}, ...stores.map(store => el('span', {}, data.names[store],
-      data.deliveries[store] ? null : el('small', {textContent: 'Delivery fee missing'})))))
+      !data.deliveries[store] ? el('small', {textContent: 'Delivery fee missing'}) : data.deliveries[store].assumed ? el('small', {textContent: 'Fee assumed'}) : null))))
   $('rows').replaceChildren(...data.lines.map(line => {
     const undo = line.pick && !data.approved ? el('button', {type: 'button', className: 'undo', id: `undo-${line.id}`, textContent: 'Undo my choice'}) : null
     if (undo) undo.onclick = () => { chosen = null; send('/pick', {line: line.id, store: null}) }
@@ -81,6 +81,7 @@ function option(plan) {
   return el('label', {className: 'option'}, input, el('span', {textContent: storesOf(plan)}),
     el('span', {className: 'total', textContent: money(plan.total)}),
     el('small', {className: plan.missing.length ? 'alert' : 'muted', textContent: text}),
+    plan.orders.some(order => data.deliveries[order.store]?.assumed) ? el('small', {className: 'muted', textContent: 'Delivery fee assumed'}) : null,
     el('small', {className: 'muted', textContent: time ? `Arrives by ${dayTime(time)}${!plan.missing.length && time === first ? ', the fastest' : ''}` : 'Arrival time unknown'}))
 }
 
@@ -106,17 +107,14 @@ function deliveries() {
   if ($('deliveries').contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return
   $('deliveries').lastElementChild.replaceChildren(...stores.map(store => {
     const known = data.deliveries[store], time = arrival(store)
-    const fee = el('input', {id: `fee-${store}`, inputMode: 'decimal', placeholder: '9.90', required: true, autocomplete: 'off', value: known ? amount.format(known.fee / 100) : ''})
+    const fee = el('input', {id: `fee-${store}`, inputMode: 'decimal', placeholder: '9.90', required: true, autocomplete: 'off', value: known && !known.assumed ? amount.format(known.fee / 100) : ''})
     const until = el('input', {id: `until-${store}`, type: 'datetime-local', value: time ?? ''})
     const form = el('form', {}, el('label', {}, 'Fee, R$', fee), el('label', {}, 'Arrives by', until), el('button', {textContent: 'Save'}))
     form.onsubmit = event => { event.preventDefault(); document.activeElement.blur(); send('/delivery', {store, fee: fee.value, arrives: until.value}) }
-    const text = known ? `${known.fee ? money(known.fee) : 'Free'}, ${time ? `by ${dayTime(time)}` : 'time unknown'}` : 'Fee missing, so not compared'
+    const text = known ? `${known.fee ? money(known.fee) : 'Free'}${known.assumed ? ' assumed' : ''}, ${time ? `by ${dayTime(time)}` : 'time unknown'}` : 'Fee missing, so not compared'
     return el('details', {}, el('summary', {id: `delivery-${store}`}, el('strong', {textContent: data.names[store]}), el('span', {className: known ? 'muted' : 'alert', textContent: text})), form)
   }))
 }
-
-// The tool fills the carts and never opens a checkout step. These are the pages where the user goes on.
-const CARTS = {treichel: 'https://delivery.atacadotreichel.com.br/checkout/#/cart'}
 
 function bill(plan) {
   $('pay').hidden = !plan
@@ -125,15 +123,13 @@ function bill(plan) {
   const state = store => {
     const fill = data.fills[store]
     if (!data.approved) return null
-    if (fill?.state === 'done') return CARTS[store]
-      ? el('dd', {className: 'state'}, el('a', {href: CARTS[store], target: '_blank', rel: 'noreferrer', textContent: 'Cart ready. Check it and pay'}))
-      : el('dt', {className: 'state', textContent: 'Cart ready in the open Chrome window. Check it and pay there.'})
+    if (fill?.state === 'done') return el('dt', {className: 'state', textContent: `Cart ready. ${fill.message}`})
     if (fill?.state === 'failed') return el('dt', {className: 'state alert', textContent: fill.message})
     return el('dt', {className: 'state muted', textContent: fill ? 'Filling the cart' : 'Waiting for the agent'})
   }
   $('bill').replaceChildren(
     ...plan.orders.map(order => el('dl', {className: data.approved ? '' : 'detail'}, el('dt', {className: 'name', textContent: data.names[order.store]}),
-      ...row(count(order.lines.length, 'item'), money(order.items)), ...row('Delivery', order.delivery ? money(order.delivery) : 'Free'), ...row('Arrives by', arrival(order.store) ? dayTime(arrival(order.store)) : 'Unknown'), state(order.store))),
+      ...row(count(order.lines.length, 'item'), money(order.items)), ...row(data.deliveries[order.store]?.assumed ? 'Delivery, assumed' : 'Delivery', order.delivery ? money(order.delivery) : 'Free'), ...row('Arrives by', arrival(order.store) ? dayTime(arrival(order.store)) : 'Unknown'), state(order.store))),
     el('dl', {}, ...row('Total', money(plan.total), 'sum')))
   const states = plan.orders.map(order => data.fills[order.store]?.state)
   const carts = plan.orders.length === 1 ? 'my cart' : `my ${plan.orders.length} carts`
@@ -142,7 +138,7 @@ function bill(plan) {
   $('back').hidden = !data.approved || states.includes('filling')
   $('approve').disabled = $('back').disabled = busy
   $('note').className = ''
-  $('note').textContent = data.approved && states.every(state => state === 'done') ? 'Nothing is ordered until you pay on the site of the store.'
+  $('note').textContent = data.approved && states.every(state => state === 'done') ? 'Check each cart in the Chrome window and pay there. Nothing is ordered until you pay.'
     : data.approved ? 'Tell the agent that you are ready. It fills the carts, and you pay.'
     : plan.missing.length ? `You still need ${without(plan)}.` : 'This does not place an order. You check each cart and pay yourself.'
 }
