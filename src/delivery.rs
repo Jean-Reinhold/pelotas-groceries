@@ -28,8 +28,8 @@ pub fn published(store: StoreId) -> Delivery {
     }
 }
 
-/// Asks Treichel for the fee to a postal code. The store needs one product that it has in stock.
-pub fn treichel(http: &impl Http, cep: &str, sku: &str) -> Result<Delivery> {
+/// Asks Treichel for the fee to a postal code, and for the end of the first delivery window at that fee. The store needs one product that it has in stock.
+pub fn treichel(http: &impl Http, cep: &str, sku: &str) -> Result<(Delivery, Option<String>)> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Answer {
@@ -44,23 +44,56 @@ pub fn treichel(http: &impl Http, cep: &str, sku: &str) -> Result<Delivery> {
     struct Sla {
         price: i64,
         delivery_channel: String,
+        #[serde(default)]
+        available_delivery_windows: Vec<Window>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Window {
+        /// The store sends its local time here, although the name says UTC.
+        end_date_utc: String,
+        #[serde(default)]
+        price: i64,
     }
     let body = json!({"items": [{"id": sku, "quantity": 1, "seller": "1"}], "country": "BRA", "postalCode": cep});
     let url = "https://delivery.atacadotreichel.com.br/api/checkout/pub/orderForms/simulation";
     let answer: Answer = http.fetch(&Request::post(url, body.to_string()))?.json()?;
-    let fees = answer
+    let offers: Vec<(i64, Option<String>)> = answer
         .logistics_info
         .into_iter()
-        .flat_map(|l| l.slas)
-        .filter(|sla| sla.delivery_channel == "delivery");
-    let fee = fees
-        .map(|sla| sla.price)
-        .min()
-        .ok_or_else(|| Error::data(format!("Treichel does not deliver to {cep}")))?;
-    Ok(Delivery {
-        fee: Money(fee),
-        ..published(StoreId::Treichel)
-    })
+        .flat_map(|logistics| logistics.slas)
+        .filter(|sla| sla.delivery_channel == "delivery")
+        .flat_map(|sla| {
+            // A window can cost extra. Without windows, only the fee is known.
+            let windows = sla.available_delivery_windows.into_iter();
+            let mut offers: Vec<_> = windows
+                .map(|w| {
+                    (
+                        sla.price + w.price,
+                        w.end_date_utc.get(..16).map(String::from),
+                    )
+                })
+                .collect();
+            if offers.is_empty() {
+                offers.push((sla.price, None));
+            }
+            offers
+        })
+        .collect();
+    let fee = offers.iter().map(|(fee, _)| *fee).min();
+    let fee = fee.ok_or_else(|| Error::data(format!("Treichel does not deliver to {cep}")))?;
+    let first = offers
+        .into_iter()
+        .filter(|(price, _)| *price == fee)
+        .filter_map(|(_, end)| end)
+        .min();
+    Ok((
+        Delivery {
+            fee: Money(fee),
+            ..published(StoreId::Treichel)
+        },
+        first,
+    ))
 }
 
 /// Asks Nicolini for the fees of all neighbourhoods and picks one. Uses a new cart without a user.
@@ -142,10 +175,14 @@ mod tests {
     #[test]
     fn reads_the_cheapest_delivery_of_treichel() {
         let store = Store(
-            r#"{"logisticsInfo":[{"slas":[{"price":0,"deliveryChannel":"pickup-in-point"},{"price":990,"deliveryChannel":"delivery"},{"price":1490,"deliveryChannel":"delivery"}]}]}"#,
+            r#"{"logisticsInfo":[{"slas":[{"price":0,"deliveryChannel":"pickup-in-point"},
+            {"price":990,"deliveryChannel":"delivery","availableDeliveryWindows":[
+                {"endDateUtc":"2026-12-30T20:00:59+00:00","price":500},{"endDateUtc":"2026-12-31T18:00:59+00:00","price":0}]},
+            {"price":990,"deliveryChannel":"delivery","availableDeliveryWindows":[{"endDateUtc":"2026-12-31T12:00:59+00:00","price":0}]}]}]}"#,
         );
-        let delivery = treichel(&store, "96010300", "4442").unwrap();
+        let (delivery, arrives) = treichel(&store, "96010300", "4442").unwrap();
         assert_eq!((delivery.fee, delivery.minimum), (Money(990), Money(20000)));
+        assert_eq!(arrives.as_deref(), Some("2026-12-31T12:00"));
         assert!(
             treichel(
                 &Store(r#"{"logisticsInfo":[{"slas":[]}]}"#),

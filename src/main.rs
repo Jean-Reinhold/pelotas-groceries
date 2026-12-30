@@ -125,6 +125,9 @@ enum Command {
         /// Orders from this amount have free delivery
         #[arg(long, value_parser = parse_money)]
         free_from: Option<Money>,
+        /// The latest arrival, for example 2026-12-31T12:00
+        #[arg(long)]
+        arrives: Option<String>,
     },
     /// Set the stores whose club you are a member of. Without a store, clears the list
     Club { stores: Vec<StoreId> },
@@ -493,20 +496,23 @@ fn address(db: &Db, cep: Option<String>, neighbourhood: Option<String>) -> Resul
     let http = Client::new(Duration::from_millis(750));
     let mut fees = Vec::new();
     if let Some(cep) = db.cep()? {
-        fees.push((
-            StoreId::Treichel,
-            sample(db, StoreId::Treichel).and_then(|p| delivery::treichel(&http, &cep, &p.sku)),
-        ));
+        let answer =
+            sample(db, StoreId::Treichel).and_then(|p| delivery::treichel(&http, &cep, &p.sku));
+        fees.push((StoreId::Treichel, answer));
     }
     if let Some(name) = db.neighbourhood()? {
-        fees.push((
-            StoreId::Nicolini,
-            sample(db, StoreId::Nicolini).and_then(|p| delivery::nicolini(&http, &name, &p.sku)),
-        ));
+        let answer =
+            sample(db, StoreId::Nicolini).and_then(|p| delivery::nicolini(&http, &name, &p.sku));
+        fees.push((StoreId::Nicolini, answer.map(|fee| (fee, None))));
     }
-    for (store, fee) in fees {
-        match fee {
-            Ok(fee) => db.set_delivery(store, &fee)?,
+    for (store, answer) in fees {
+        match answer {
+            Ok((fee, arrives)) => {
+                db.set_delivery(store, &fee)?;
+                if let Some(arrives) = arrives {
+                    db.set_arrival(store, &arrives)?;
+                }
+            }
             Err(error) => eprintln!("{store}: {error}"),
         }
     }
@@ -515,8 +521,9 @@ fn address(db: &Db, cep: Option<String>, neighbourhood: Option<String>) -> Resul
 
 fn show_deliveries(db: &Db) -> Result<()> {
     let known = db.deliveries()?;
+    let arrivals = db.arrivals()?;
     let mut rows = vec![
-        ["STORE", "FEE", "MINIMUM", "FREE FROM"]
+        ["STORE", "FEE", "MINIMUM", "FREE FROM", "ARRIVES BY"]
             .map(String::from)
             .to_vec(),
     ];
@@ -540,6 +547,9 @@ fn show_deliveries(db: &Db) -> Result<()> {
             fee,
             minimum,
             rule.free_from.map_or("-".into(), |m| m.to_string()),
+            arrivals
+                .get(&store)
+                .map_or("unknown".into(), |time| time.replace("T", " ")),
         ]);
     }
     print!("{}", table(&rows));
@@ -819,6 +829,7 @@ fn run(cli: Cli) -> Result<()> {
             fee,
             minimum,
             free_from,
+            arrives,
         } => {
             let minimum = minimum.unwrap_or(delivery::published(store).minimum);
             db.set_delivery(
@@ -829,6 +840,9 @@ fn run(cli: Cli) -> Result<()> {
                     free_from,
                 },
             )?;
+            if let Some(arrives) = arrives {
+                db.set_arrival(store, &arrives)?;
+            }
             show_deliveries(&db)
         }
         Command::Club { stores } => db.set_clubs(&stores.into_iter().collect()),
