@@ -175,15 +175,16 @@ function bill(plan) {
       ...row(count(order.lines.length, 'item'), money(order.items)), ...row(data.deliveries[order.store]?.assumed ? 'Delivery, assumed' : 'Delivery', order.delivery ? money(order.delivery) : 'Free'), ...row('Arrives by', arrival(order.store) ? dayTime(arrival(order.store)) : 'Unknown'), state(order.store))),
     el('dl', {}, ...row('Total', money(plan.total), 'sum')))
   const states = plan.orders.map(order => data.fills[order.store]?.state)
-  const carts = plan.orders.length === 1 ? 'my cart' : `my ${plan.orders.length} carts`
   $('approve').hidden = !!data.approved
-  $('approve').textContent = `Ready, fill ${carts}`
+  const hand = plan.orders.map(order => order.store).filter(store => data.by_hand.includes(store))
+  const filled = plan.orders.length - hand.length
+  $('approve').textContent = !filled ? 'Ready' : `Ready, fill ${plan.orders.length === 1 ? 'my cart' : filled === 1 ? '1 cart' : `my ${filled} carts`}`
   $('back').hidden = !data.approved || states.includes('filling')
   $('approve').disabled = $('back').disabled = busy
   $('note').className = ''
   $('note').textContent = data.approved && states.every(state => state === 'done') ? 'Check each cart in the Chrome window and pay there. Nothing is ordered until you pay.'
     : data.approved ? 'Tell the agent that you are ready. It fills the carts, and you pay.'
-    : plan.missing.length ? `You still need ${without(plan)}.` : 'This does not place an order. You check each cart and pay yourself.'
+    : plan.missing.length ? `You still need ${without(plan)}.` : `${hand.length ? `You add the products at ${list(hand.map(store => data.names[store]))} yourself. Click their names to open them. ` : ''}This does not place an order. You check each cart and pay yourself.`
 }
 
 function render() {
