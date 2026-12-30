@@ -331,4 +331,15 @@ mod tests {
         assert_eq!(index.search("zzxxqq \\n"), []);
         assert_eq!(index.search(""), []);
     }
+
+    #[test]
+    fn a_short_form_ranks_higher_but_is_no_full_match() {
+        let index = Index::new([
+            ("CAFE PO MELITTA 500G SAB FAZENDA", ""),
+            ("CAFE PO MELITTA 500G TRAD", ""),
+            ("CAFE TRADICIONAL PILAO", ""),
+        ]);
+        let hits = index.search("café melitta tradicional 500g");
+        assert_eq!((hits[0].product, hits[0].has_all), (1, false));
+    }
 }
