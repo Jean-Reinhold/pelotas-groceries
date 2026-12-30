@@ -1,0 +1,138 @@
+//! Helps the user sign in to the stores that need an account.
+//!
+//! The user signs in on the page of the store, in the Chrome window of this tool. The tool never asks for a
+//! password and never reads who is signed in. It only checks whether somebody is.
+
+use crate::{browser::Browser, error::Result};
+use std::{
+    io::{BufRead, Write},
+    time::Duration,
+};
+
+pub struct Account {
+    pub name: &'static str,
+    pub url: &'static str,
+    /// JavaScript that gives true only when somebody is signed in.
+    check: &'static str,
+}
+
+/// Treichel and Nicolini fill a cart without an account.
+pub const ACCOUNTS: [Account; 2] = [
+    Account {
+        name: "Guanabara",
+        url: "https://smguanabaraonline.com.br/",
+        // The header has the cart in both cases, and "Entrar" only for a visitor.
+        check: "(() => {
+            const text = [...document.querySelectorAll('header')].map(header => header.innerText).join(' ')
+            return /carrinho/i.test(text) && !/entrar/i.test(text)
+        })()",
+    },
+    Account {
+        name: "Peruzzo",
+        url: "https://www.compreperuzzo.com.br/pelotas",
+        // The page with the orders sends a visitor to the login page. The script does not read the page.
+        check: "location.host === 'www.compreperuzzo.com.br' && fetch('/pelotas/conta/pedidos')
+            .then(answer => answer.ok && !answer.url.includes('/conta/login'))",
+    },
+];
+
+impl Account {
+    /// Opens the store and checks whether somebody is signed in.
+    pub fn is_signed_in(&self, browser: &mut Browser) -> Result<bool> {
+        browser.go(self.url)?;
+        Ok(browser
+            .wait_for(self.check, Duration::from_secs(8))?
+            .is_some())
+    }
+}
+
+/// Asks one question. None means that the user pressed only Enter, or closed the input.
+pub fn ask(
+    question: &str,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<Option<String>> {
+    write!(output, "{question} ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(Some(answer.trim().to_string()).filter(|answer| !answer.is_empty()))
+}
+
+/// Waits until the user signed in or skips the store. Returns whether somebody is signed in.
+pub fn sign_in(
+    name: &str,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    mut check: impl FnMut() -> Result<bool>,
+) -> Result<bool> {
+    if check()? {
+        writeln!(output, "{name}: signed in.")?;
+        return Ok(true);
+    }
+    writeln!(
+        output,
+        "{name}: sign in or create an account in the Chrome window."
+    )?;
+    loop {
+        write!(output, "Press Enter when you are signed in, or type skip: ")?;
+        output.flush()?;
+        let mut answer = String::new();
+        if input.read_line(&mut answer)? == 0 || answer.trim().eq_ignore_ascii_case("skip") {
+            writeln!(output, "{name}: skipped.")?;
+            return Ok(false);
+        }
+        if check()? {
+            writeln!(output, "{name}: signed in.")?;
+            return Ok(true);
+        }
+        writeln!(output, "{name}: nobody is signed in yet.")?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn try_sign_in(answers: &str, checks: &[bool]) -> (bool, usize, String) {
+        let (mut output, mut done) = (Vec::new(), 0);
+        let result = sign_in("Store", &mut answers.as_bytes(), &mut output, || {
+            done += 1;
+            Ok(checks[done - 1])
+        });
+        (result.unwrap(), done, String::from_utf8(output).unwrap())
+    }
+
+    #[test]
+    fn asks_until_the_user_is_signed_in() {
+        assert_eq!(
+            try_sign_in("", &[true]),
+            (true, 1, "Store: signed in.\n".into())
+        );
+        let (signed_in, checks, text) = try_sign_in("\n\n", &[false, false, true]);
+        assert_eq!((signed_in, checks), (true, 3));
+        assert!(text.contains("nobody is signed in yet"));
+    }
+
+    #[test]
+    fn goes_on_without_an_account() {
+        assert!(!try_sign_in("Skip\n", &[false]).0);
+        // The user closed the terminal input.
+        assert!(!try_sign_in("", &[false]).0);
+    }
+
+    #[test]
+    fn an_empty_answer_changes_nothing() {
+        let mut output = Vec::new();
+        assert_eq!(
+            ask("CEP?", &mut "\n".as_bytes(), &mut output).unwrap(),
+            None
+        );
+        assert_eq!(
+            ask("CEP?", &mut " 96010-300 \n".as_bytes(), &mut output)
+                .unwrap()
+                .as_deref(),
+            Some("96010-300")
+        );
+    }
+}

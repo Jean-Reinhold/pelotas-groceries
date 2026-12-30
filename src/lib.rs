@@ -15,6 +15,7 @@ pub mod optimize;
 pub mod product;
 pub mod search;
 pub mod settings;
+pub mod setup;
 pub mod site;
 pub mod size;
 pub mod specs;
