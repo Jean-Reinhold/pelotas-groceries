@@ -54,6 +54,28 @@ function offer(line, store, plan) {
     note ? el('span', {className: 'alert', textContent: `Differs: ${note}`}) : null)
 }
 
+// Waits for the last of several clicks before it sends the quantity.
+const waiting = new Map()
+function quantity(line) {
+  const input = el('input', {type: 'number', id: `quantity-${line.id}`, min: 1, max: 999, required: true, value: line.quantity})
+  input.ariaLabel = `Quantity of ${title(line)}`
+  const save = () => {
+    clearTimeout(waiting.get(line.id))
+    if (input.reportValidity()) waiting.set(line.id, setTimeout(() => send('/quantity', {line: line.id, quantity: input.valueAsNumber}), 400))
+  }
+  const step = (sign, by, word) => {
+    const button = el('button', {type: 'button', id: `${word}-${line.id}`, textContent: sign})
+    button.ariaLabel = `One ${word} of ${title(line)}`
+    button.onclick = () => { input.value = Math.min(999, Math.max(1, (input.valueAsNumber || line.quantity) + by)); save() }
+    return button
+  }
+  input.onchange = save
+  const remove = el('button', {type: 'button', className: 'link', textContent: 'Remove'})
+  remove.ariaLabel = `Remove ${title(line)}`
+  remove.onclick = () => send('/remove', {line: line.id})
+  return el('div', {className: 'quantity'}, el('div', {className: 'stepper'}, step('\u2212', -1, 'less'), input, step('+', 1, 'more')), remove)
+}
+
 function items(plan) {
   const stores = Object.keys(data.names).filter(store => data.lines.some(line => line.choices[store]))
   document.body.style.setProperty('--stores', stores.length)
@@ -63,10 +85,11 @@ function items(plan) {
     el('div', {className: 'stores'}, ...stores.map(store => el('span', {}, data.names[store],
       !data.deliveries[store] ? el('small', {textContent: 'Delivery fee missing'}) : data.deliveries[store].assumed ? el('small', {textContent: 'Fee assumed'}) : null))))
   $('rows').replaceChildren(...data.lines.map(line => {
-    const undo = line.pick && !data.approved ? el('button', {type: 'button', className: 'undo', id: `undo-${line.id}`, textContent: 'Undo my choice'}) : null
+    const undo = line.pick && !data.approved ? el('button', {type: 'button', className: 'link', id: `undo-${line.id}`, textContent: 'Undo my choice'}) : null
     if (undo) undo.onclick = () => { chosen = null; send('/pick', {line: line.id, store: null}) }
     return el('article', {className: 'item'},
-      el('div', {}, el('h2', {textContent: title(line)}), el('p', {className: 'quantity muted', textContent: `Quantity ${line.quantity}`}), undo),
+      el('div', {}, el('h2', {textContent: title(line)}), 
+        data.approved ? el('p', {className: 'muted', textContent: `Quantity ${line.quantity}`}) : quantity(line), undo),
       el('ul', {className: 'stores'}, ...stores.map(store => offer(line, store, plan))))
   }))
 }
