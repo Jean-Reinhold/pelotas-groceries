@@ -122,7 +122,7 @@ pub fn words(text: &str) -> Vec<String> {
         } else if unit.is_empty() {
             out.push(number.to_string());
         } else if !STOP.contains(&part) {
-            out.push(key(part));
+            out.push(key(full_word(part)));
         }
     }
     out.retain(|word| !word.is_empty());
@@ -133,6 +133,22 @@ const STOP: [&str; 22] = [
     "a", "o", "as", "os", "e", "de", "da", "do", "das", "dos", "em", "no", "na", "nos", "nas",
     "ao", "para", "pra", "p", "c", "por", "aprox",
 ];
+
+/// Short forms in the names of Nicolini and Peruzzo that are not the start of the full word.
+fn full_word(short: &str) -> &str {
+    match short {
+        "hig" => "higienico",
+        "bco" => "branco",
+        "bca" => "branca",
+        "sta" => "santa",
+        "sto" => "santo",
+        "rfgte" | "refrig" => "refrigerante",
+        "bov" => "bovina",
+        "fgo" => "frango",
+        "choc" => "chocolate",
+        _ => short,
+    }
+}
 
 fn unit_factor(unit: &str) -> Option<(f64, &'static str)> {
     match unit {
