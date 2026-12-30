@@ -1002,9 +1002,9 @@ fn fill_carts(db: &Db, wait: u64) -> Result<()> {
 }
 
 fn fill_cart(db: &Db, order: &Order, items: &[Item]) -> Result<String> {
-    if order.store == StoreId::Peruzzo {
+    if !order.store.can_fill() {
         return Err(Error::input(
-            "this version cannot fill the cart of Peruzzo. Add the products on its website",
+            "the tool cannot fill this cart. Click the product names on the page, and add them on the website of the store",
         ));
     }
     let host = match order.store {

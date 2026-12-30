@@ -34,6 +34,11 @@ impl StoreId {
         }
     }
 
+    /// Whether the tool can fill the cart. Peruzzo keeps a cart only for a signed-in customer.
+    pub fn can_fill(self) -> bool {
+        self != StoreId::Peruzzo
+    }
+
     /// The store shows prices only in a browser, one search at a time.
     pub fn is_live(self) -> bool {
         matches!(
