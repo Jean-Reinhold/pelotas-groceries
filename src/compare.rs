@@ -74,7 +74,7 @@ fn cost(choice: &Choice, clubs: &BTreeSet<StoreId>) -> Option<Money> {
     let in_stock = product.max_quantity.is_none_or(|max| choice.packs <= max);
     price(product, clubs)
         .filter(|_| in_stock)
-        .map(|price| price * choice.packs)
+        .map(|price| product.cost(price, choice.packs))
 }
 
 impl Comparison {
@@ -130,13 +130,16 @@ impl Comparison {
                     .map(|order| {
                         let store = stores[order.store];
                         let order_line = |&i: &usize| {
-                            let packs = lines[i].choices[&store].packs;
-                            let total = costs[i][order.store].unwrap_or_default();
+                            let choice = &lines[i].choices[&store];
+                            let one = choice
+                                .product
+                                .as_ref()
+                                .and_then(|p| Some(p.cost(price(p, &clubs)?, 1)));
                             OrderLine {
                                 line: lines[i].id,
-                                packs,
-                                price: Money(total.0 / i64::from(packs)),
-                                total,
+                                packs: choice.packs,
+                                price: one.unwrap_or_default(),
+                                total: costs[i][order.store].unwrap_or_default(),
                             }
                         };
                         Order {
