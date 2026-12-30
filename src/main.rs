@@ -10,6 +10,7 @@ use mercados::{
         CatalogSource, guanabara::Guanabara, nicolini::Nicolini, peruzzo::Peruzzo,
         treichel::Treichel,
     },
+    table::table,
 };
 use std::{env, path::PathBuf, process::ExitCode, thread, time::Duration};
 
@@ -29,6 +30,8 @@ struct Cli {
 enum Command {
     /// Download the catalogue of the stores. Without a store, downloads each one that is older than 7 days
     Sync { stores: Vec<StoreId> },
+    /// Show how many products each catalogue has, and its age
+    Stores,
 }
 
 /// The stores whose catalogue the tool can download.
@@ -116,10 +119,37 @@ fn sync(db: &Db, stores: Vec<StoreId>) -> Result<()> {
     Ok(())
 }
 
+fn stores(db: &Db) -> Result<()> {
+    let mut rows = vec![
+        ["STORE", "PRODUCTS", "AGE", "PRICES"]
+            .map(String::from)
+            .to_vec(),
+    ];
+    for store in StoreId::ALL {
+        let age = db
+            .catalog_age(store)?
+            .map_or("-".into(), |age| format!("{} days", age.as_secs() / 86400));
+        let prices = if store.is_live() {
+            "live, in Chrome"
+        } else {
+            "in the catalogue"
+        };
+        rows.push(vec![
+            store.slug().into(),
+            db.catalog(store)?.len().to_string(),
+            age,
+            prices.into(),
+        ]);
+    }
+    print!("{}", table(&rows));
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     let db = Db::open(&data_folder()?.join("mercados.db"))?;
     match cli.command {
         Command::Sync { stores } => sync(&db, stores),
+        Command::Stores => stores(&db),
     }
 }
 

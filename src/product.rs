@@ -37,6 +37,14 @@ impl StoreId {
         }
     }
 
+    /// The store shows prices only in a browser, one search at a time.
+    pub fn is_live(self) -> bool {
+        matches!(
+            self,
+            StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida | StoreId::Amazon
+        )
+    }
+
     /// The name for people.
     pub fn name(self) -> &'static str {
         match self {
