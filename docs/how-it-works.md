@@ -3,64 +3,59 @@
 ```mermaid
 flowchart LR
   You -->|ask| Agent
-  Agent -->|treichel search| Index[Local index]
-  Agent -->|treichel search| Store[Store API]
-  Agent -->|treichel add, set, remove| Store
-  Agent -->|treichel open| Page[Cart page in your browser]
-  You -->|check out| Page
+  Agent -->|find, choose| Tool[groceries]
+  Tool --> DB[(Local database)]
+  Tool -->|catalogues, prices| Stores
+  Tool --> Page[Local page]
+  You -->|change, approve| Page
+  Page -->|approval| Tool
+  Tool -->|fill| Carts[Carts in Chrome]
+  You -->|check and pay| Carts
 ```
 
-The skill in [skills/treichel/SKILL.md](../skills/treichel/SKILL.md) tells the agent how to shop. The `treichel` command does the work with [lib/treichel.sh](../lib/treichel.sh) and [lib/search.awk](../lib/search.awk).
+## The stores
+
+Each store has its own adapter in [src/store](../src/store), because each shop runs on another platform. An adapter turns the products into one form: a price for one unit in the cart, the content of a pack, the barcode and the largest quantity.
+
+- Treichel, Nicolini and Peruzzo have a full catalogue. The tool waits 0.75 seconds between requests to a store, and stops when a store refuses a request.
+- Guanabara publishes a list of its products without prices. Its search answers only to a browser, so the tool opens a visible Chrome window with its own profile. It forgets these prices after a day.
 
 ## The search
 
-The search combines two lists. One comes from the store, which knows some synonyms. The other comes from a local index of about 7,000 available products, and it finds words in these cases:
+The search finds typos, words that sound the same, joined words, short forms such as `HIG` and `BCO`, and sizes in any form. It adds products with the same barcode. The result is wide on purpose, and the agent decides.
 
-- Missing accents and typos: `quejo mussarela`, `begramota`
-- Words that sound the same: `xampu ceda` finds Shampoo Seda
-- Plurals, joined words and shortened words: `pães`, `cocacola`, `refri`
-- Different ways to write a size: `1 litro`, `1l`, `1000ml`
+Before the tool records a decision, [src/specs.rs](../src/specs.rs) compares the product with the list: the total amount, the meters per roll, and kinds such as ply, fat or lactose. A difference needs a reason, and the page shows it.
 
-The first search builds the index in about four minutes. The tool updates it after 7 days, or when you run `treichel sync`. Prices always come from the store at the time of the search.
+## The comparison
 
-## The cart token
+[src/optimize.rs](../src/optimize.rs) finds the cheapest split for every set of stores. It counts the delivery fee, the minimum order and free delivery from an amount. It goes through the list line by line and keeps only the cheapest way to each set of order amounts, so the result is exact. The tests compare it with brute force on 2,000 random lists.
 
-`treichel login` also accepts the `checkout.vtex.com` cookie or a store request copied as cURL. It keeps the cart ID and discards the rest.
+When a store does not tell its fee, the tool assumes the highest fee of the other stores and marks it. The real fee can change with the cart. After the tool fills a cart of Treichel or Nicolini, it reads the fee again and tells you about a difference.
 
-Treat the token like a password. The store lets anyone who has it change the cart and read the name, email, phone and address on it. The tool protects it in these ways:
+## The page
 
-- It saves the token in `~/.config/treichel/cart`, outside this repository. Only your user can read the file.
-- It does not accept the token as an argument, so the token stays out of your shell history and the process list.
-- It sends the token only to the store, over HTTPS.
-- It removes your personal data from every cart response before it prints anything.
+The page runs on your computer only and closes itself after 30 minutes without a visitor. It accepts changes only from itself, so another website cannot read your list or approve a plan.
 
-`treichel logout` deletes the file. If the website starts a new cart, connect again.
+An approval holds the exact orders. When a price, a product or a fee changes, the approval ends.
 
-## The TLA+ model of the cart
+## The carts
 
-The store has no conditional write. You can change the cart on the website while a command runs, two commands can run at once, and an answer can get lost. [spec/Cart.tla](../spec/Cart.tla) models these cases, and TLC checks every order of events in small carts:
+`groceries fill` reads the cart, changes only the approved products, reads the cart again, and compares every product. It reports a failure when something differs, and it never repeats a change by itself. At Guanabara it clicks the buttons of the shop.
 
-- `add` never changes another product.
-- A command that changed another product never reports success.
-- Parallel `add` commands all count, once each.
-- Every command ends.
+[spec/Cart.tla](../spec/Cart.tla) models this for Treichel, whose store has no safe way to change a cart that somebody else changes at the same moment. TLC checks every order of events in small carts:
+
+- Adding never changes another product.
+- A run that changed another product never reports success.
 
 ```bash
-export TLA2TOOLS=/path/to/tla2tools.jar
-spec/check.sh
-spec/live.sh 40
+TLA2TOOLS=/path/to/tla2tools.jar spec/check.sh
 ```
 
-`check.sh` also checks weaker designs and expects them to fail, so you can see that the model finds the bugs.
-
-`live.sh` compares the model with the real store. It runs real commands on a new anonymous cart, adds website changes and lost answers, and lets TLC check each recorded step.
-
-One case remains. If you remove a product on the website and add another one in the fraction of a second in which a command removes the same product, the command can remove the new one without a message. The store gives no way to prevent that.
+The script also checks three weaker designs and expects them to fail, so you can see that the model finds the bugs.
 
 ## Tests
 
 ```bash
-tests/test.sh
+cargo test
+cargo test browser -- --ignored   # opens a Chrome window
 ```
-
-The tests replace `curl` with a fake store. They do not use the network or your token.
