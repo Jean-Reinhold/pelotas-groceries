@@ -98,6 +98,14 @@ impl Comparison {
         let costs: Vec<Costs> = lines
             .iter()
             .map(|line| {
+                // A pick counts only while the store can sell the product.
+                let can_sell = |store: &StoreId| {
+                    line.choices
+                        .get(store)
+                        .and_then(|c| cost(c, &clubs))
+                        .is_some()
+                };
+                let pick = line.pick.filter(can_sell);
                 let at = |&store: &StoreId| {
                     let gap = Gap {
                         line: line.id,
@@ -107,8 +115,9 @@ impl Comparison {
                         undecided.push(gap);
                         return None;
                     };
-                    let cost = cost(choice, &clubs);
-                    if cost.is_none() && choice.product.is_some() {
+                    let cost =
+                        cost(choice, &clubs).filter(|_| pick.is_none_or(|pick| pick == store));
+                    if pick.is_none() && cost.is_none() && choice.product.is_some() {
                         unavailable.push(gap);
                     }
                     cost
@@ -225,6 +234,7 @@ mod tests {
             label: None,
             quantity: 1,
             choices: choices.into_iter().collect(),
+            pick: None,
         }
     }
 

@@ -19,6 +19,8 @@ pub struct Line {
     pub quantity: u32,
     /// What the agent decided for each store. A store without an entry still needs a decision.
     pub choices: BTreeMap<StoreId, Choice>,
+    /// The store where the user wants to buy this line, whatever it costs.
+    pub pick: Option<StoreId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -109,9 +111,18 @@ impl Db {
                 quantity: row.get(2)?,
                 label: row.get(3)?,
                 choices: BTreeMap::new(),
+                pick: None,
             })
         })?;
         let mut lines = lines.collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut statement = db.prepare("SELECT id, pick FROM line WHERE pick IS NOT NULL")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let (id, store): (i64, String) = (row.get(0)?, row.get(1)?);
+            if let Some(line) = lines.iter_mut().find(|line| line.id == id) {
+                line.pick = Some(store.parse().map_err(Error::Data)?);
+            }
+        }
         let mut statement =
             db.prepare("SELECT line, store, packs, data, read_at, note FROM choice")?;
         let mut rows = statement.query([])?;
@@ -133,6 +144,15 @@ impl Db {
             }
         }
         Ok(lines)
+    }
+
+    /// Fixes the store of a line. None lets the optimizer decide again.
+    pub fn pick(&self, line: i64, store: Option<StoreId>) -> Result<()> {
+        let changed = self.lock().execute(
+            "UPDATE line SET pick = ? WHERE id = ?",
+            params![store.map(StoreId::slug), line],
+        )?;
+        found(line, changed)
     }
 
     /// Records the product that the agent chose for a line. None means that the store has nothing suitable.
@@ -182,6 +202,7 @@ mod tests {
                 label: Some("Whole milk, 1 L".into()),
                 quantity: 12,
                 choices: BTreeMap::new(),
+                pick: None,
             }
         );
         db.remove_line(milk).unwrap();

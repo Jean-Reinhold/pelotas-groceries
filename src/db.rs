@@ -21,7 +21,7 @@ pub struct Db {
 }
 
 /// Each entry brings the database one version further. Never change an entry, only add new ones.
-const VERSIONS: [&str; 8] = [
+const VERSIONS: [&str; 9] = [
     "
     CREATE TABLE product (
         store TEXT NOT NULL,
@@ -71,6 +71,9 @@ const VERSIONS: [&str; 8] = [
 ",
     "
     ALTER TABLE line ADD COLUMN label TEXT;
+",
+    "
+    ALTER TABLE line ADD COLUMN pick TEXT;
 ",
 ];
 
