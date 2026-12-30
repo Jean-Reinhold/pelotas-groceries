@@ -1,170 +1,171 @@
-const money = cents => (cents / 100).toLocaleString('pt-BR', {style: 'currency', currency: 'BRL'})
 const $ = id => document.getElementById(id)
+const amount = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})
+const money = cents => `R$ ${amount.format(cents / 100)}`
+const list = words => new Intl.ListFormat('en', {type: 'conjunction'}).format(words)
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+const web = url => (/^https:/.test(url ?? '') ? url : null)
 
 // Names come from the stores, so they always go in as text and never as HTML.
 const el = (tag, props = {}, ...children) => {
-  const {store, ...rest} = props
-  const node = Object.assign(document.createElement(tag), rest)
-  if (store) node.dataset.store = store
+  const node = Object.assign(document.createElement(tag), props)
   node.append(...children.filter(child => child != null))
   return node
 }
-const fig = cents => el('span', {className: 'fig', textContent: money(cents)})
-const web = url => (/^https:/.test(url ?? '') ? url : null)
-const list = words => new Intl.ListFormat('pt-BR', {type: 'conjunction'}).format(words)
 
-// The page where the user pays. The tool never opens a checkout step itself.
-const CART = {
-  'treichel': 'https://delivery.atacadotreichel.com.br/checkout/#/cart',
-  'guanabara-dom-pedro': null, 'guanabara-d-almeida': null, 'nicolini': null, 'peruzzo': null, 'amazon': null,
-}
+let data, chosen, shown, busy = false
 
-let data, selected, shown, busy = false
 const key = plan => plan.orders.map(order => order.store).join('+')
-const lineName = id => data.lines.find(line => line.id === id)?.name ?? `linha ${id}`
-const storeNames = plan => list(plan.orders.map(order => data.names[order.store]))
-const fees = plan => plan.orders.reduce((sum, order) => sum + order.delivery, 0)
-const current = () => data.plans.find(plan => key(plan) === selected) ?? data.plans[0]
+const storesOf = plan => list(plan.orders.map(order => data.names[order.store]))
+const title = line => line.label || line.name
+const without = plan => list(plan.missing.map(id => title(data.lines.find(line => line.id === id))))
+const current = () => data.plans.find(plan => key(plan) === chosen) ?? data.plans[0]
 
-function planRow(plan, highest) {
-  const input = el('input', {type: 'radio', name: 'plan', checked: key(plan) === selected, disabled: !!data.approved})
-  input.onchange = () => { selected = key(plan); render() }
-  const items = el('i', {className: 'items'}), fee = el('i', {className: 'fee'})
-  items.style.width = `${(plan.total - fees(plan)) / highest * 100}%`
-  fee.style.width = `${fees(plan) / highest * 100}%`
-  return el('label', {className: 'plan'}, input,
-    el('span', {className: 'names', textContent: storeNames(plan)}),
-    el('span', {className: 'bar', ariaHidden: 'true'}, items, fee),
-    el('span', {className: 'fig sum', textContent: money(plan.total)}),
-    plan.missing.length ? el('span', {className: 'warn', textContent: `Não tem: ${list(plan.missing.map(lineName))}`}) : null)
-}
-
-function receipt(order) {
-  const fill = data.fills[order.store]
-  const items = order.lines.map(item => {
-    const {product, note} = data.lines.find(line => line.id === item.line).choices[order.store]
-    const image = web(product.image), link = web(product.url)
-    return el('li', {},
-      image ? el('img', {src: image, alt: '', loading: 'lazy'}) : el('span', {className: 'noimg'}),
-      el('span', {className: 'name'},
-        link ? el('a', {href: link, target: '_blank', rel: 'noreferrer', textContent: product.name}) : product.name,
-        el('span', {className: 'count fig', textContent: `${item.packs} × ${money(item.price)}`}),
-        note ? el('span', {className: 'warn', textContent: `Diferente do pedido: ${note}`}) : null),
-      fig(item.total))
-  })
-  const row = (name, cents, className = '') => [el('dt', {className, textContent: name}), el('dd', {className: `fig ${className}`, textContent: cents ? money(cents) : 'Grátis'})]
-  const states = {filling: 'Montando o carrinho…', done: 'Carrinho pronto. Confira e pague no site.', failed: `Não deu certo: ${fill?.message}`}
-  const cart = web(CART[order.store])
-  return el('article', {className: 'receipt', store: order.store},
-    el('h3', {textContent: data.names[order.store]}),
-    fill ? el('p', {className: `state ${fill.state === 'failed' ? 'warn' : ''}`, textContent: states[fill.state]}) : null,
-    el('ul', {}, ...items),
-    el('dl', {}, ...row('Produtos', order.items), ...row('Entrega', order.delivery), ...row('Total', order.items + order.delivery, 'sum')),
-    fill?.state === 'done' && cart ? el('a', {className: 'pay', href: cart, target: '_blank', rel: 'noreferrer', textContent: 'Conferir e pagar'}) : null,
-    fill?.state === 'done' && !cart ? el('p', {className: 'state', textContent: 'O carrinho está aberto na janela do Chrome.'}) : null)
-}
-
-function matrix() {
-  const stores = Object.keys(data.names).filter(store => data.lines.some(line => line.choices[store]))
-  const head = el('tr', {}, el('th', {scope: 'col', textContent: 'Item'}), ...stores.map(store => el('th', {scope: 'col', store, textContent: data.names[store]})))
-  const rows = data.lines.map(line => {
-    const costs = stores.map(store => data.costs[line.id]?.[store] ?? null)
-    const low = Math.min(...costs.filter(cost => cost != null))
-    return el('tr', {}, el('th', {scope: 'row', textContent: `${line.quantity} × ${line.name}`}),
-      ...stores.map((store, i) => {
-        const choice = line.choices[store]
-        if (costs[i] == null) return el('td', {className: 'none', textContent: !choice ? 'A decidir' : choice.product ? 'Indisponível' : 'Não tem'})
-        return el('td', {className: costs[i] === low ? 'low' : ''}, fig(costs[i]),
-          el('small', {textContent: `${choice.packs} × ${choice.product.name}`}),
-          choice.note ? el('small', {className: 'warn', textContent: `Diferente: ${choice.note}`}) : null)
-      }))
-  })
-  $('matrix').replaceChildren(el('thead', {}, head), el('tbody', {}, ...rows))
-}
-
-function hero(plan) {
-  if (!plan) {
-    $('headline').textContent = 'Ainda não dá para comparar'
-    $('summary').textContent = 'Nenhum mercado com frete conhecido aceita este carrinho.'
-    return
+function offer(line, store, plan) {
+  const name = el('span', {className: 'store', textContent: data.names[store]})
+  const choice = line.choices[store], cost = data.costs[line.id]?.[store]
+  if (cost == null) {
+    const reason = !choice ? 'Not checked yet' : choice.product ? 'Out of stock' : 'Not sold here'
+    return el('li', {className: 'offer none'}, name, reason)
   }
-  const count = plan.orders.length
-  $('headline').replaceChildren(count === 1 ? `Compre tudo em ${storeNames(plan)} por ` : `Divida em ${count} mercados e pague `, fig(plan.total))
-  const single = data.plans.find(other => other.orders.length === 1 && !other.missing.length)
-  const parts = [`${money(plan.total - fees(plan))} em produtos e ${money(fees(plan))} de entrega.`]
-  if (single && count > 1 && !plan.missing.length && single.total > plan.total) parts.push(`São ${money(single.total - plan.total)} a menos que comprar tudo em ${storeNames(single)}.`)
-  if (single && count > 1 && !plan.missing.length && single.total <= plan.total) parts.push(`Comprar tudo em ${storeNames(single)} sai ${money(plan.total - single.total)} mais barato.`)
-  if (plan.missing.length) parts.push(`Falta comprar: ${list(plan.missing.map(lineName))}.`)
-  $('summary').textContent = parts.join(' ')
+  const {product, packs, note} = choice
+  const bought = !!plan?.orders.some(order => order.store === store && order.lines.some(item => item.line === line.id))
+  const photo = web(product.image), page = web(product.url)
+  const button = el('button', {type: 'button', id: `offer-${line.id}-${store}`, disabled: !!data.approved || !data.deliveries[store]},
+    photo ? el('img', {src: photo, alt: '', loading: 'lazy'}) : el('span', {className: 'nophoto'}),
+    el('span', {className: 'price', textContent: money(cost)}),
+    packs > 1 ? el('span', {className: 'each', textContent: `${packs} × ${money(Math.round(cost / packs))}`}) : null)
+  button.ariaPressed = bought
+  button.ariaLabel = `Buy ${product.name} at ${data.names[store]} for ${money(cost)}`
+  button.onclick = () => { chosen = null; send('/pick', {line: line.id, store}) }
+  return el('li', {className: bought ? 'offer bought' : 'offer'}, name, button,
+    page ? el('a', {href: page, target: '_blank', rel: 'noreferrer', textContent: product.name}) : product.name,
+    note ? el('span', {className: 'alert', textContent: `Differs: ${note}`}) : null)
 }
 
-function incomplete() {
-  const open = data.incomplete.filter(plan => plan.orders.length === 1)
-  $('incomplete').hidden = !open.length
-  $('incomplete').replaceChildren(
-    el('p', {}, el('strong', {textContent: `${list(open.map(storeNames))} ${open.length === 1 ? 'está' : 'estão'} fora da comparação.`})),
-    el('p', {textContent: 'O frete só aparece no site, depois do endereço. Informe o valor ao agente para comparar.'}))
+function items(plan) {
+  const stores = Object.keys(data.names).filter(store => data.lines.some(line => line.choices[store]))
+  document.body.style.setProperty('--stores', stores.length)
+  $('hint').textContent = data.approved ? 'You approved the products with a yellow price.'
+    : 'You buy the products with a yellow price. Click another photo to buy that item there.'
+  $('heads').replaceChildren(el('span', {textContent: count(data.lines.length, 'item')}),
+    el('div', {className: 'stores'}, ...stores.map(store => el('span', {}, data.names[store],
+      data.deliveries[store] ? null : el('small', {textContent: 'Delivery fee missing'})))))
+  $('rows').replaceChildren(...data.lines.map(line => {
+    const undo = line.pick && !data.approved ? el('button', {type: 'button', className: 'undo', id: `undo-${line.id}`, textContent: 'Undo my choice'}) : null
+    if (undo) undo.onclick = () => { chosen = null; send('/pick', {line: line.id, store: null}) }
+    return el('article', {className: 'item'},
+      el('div', {}, el('h2', {textContent: title(line)}), el('p', {className: 'quantity muted', textContent: `Quantity ${line.quantity}`}), undo),
+      el('ul', {className: 'stores'}, ...stores.map(store => offer(line, store, plan))))
+  }))
 }
 
-function action(plan) {
-  $('action').hidden = !plan
+function option(plan) {
+  const best = data.plans[0], more = plan.total - best.total
+  const input = el('input', {type: 'radio', name: 'plan', id: `plan-${key(plan)}`, checked: plan === current()})
+  input.onchange = () => { chosen = key(plan); render() }
+  const text = plan.missing.length ? `Without ${without(plan)}` : plan === best ? 'Cheapest' : more ? `${money(more)} more` : 'Same price'
+  return el('label', {className: 'option'}, input, el('span', {textContent: storesOf(plan)}),
+    el('span', {className: 'total', textContent: money(plan.total)}),
+    el('small', {className: plan.missing.length ? 'alert' : 'muted', textContent: text}))
+}
+
+function options(plan) {
+  $('options').hidden = !!data.approved || !plan
+  // The cheapest two, and each store alone.
+  const main = data.plans.filter((other, i) => i < 2 || other.orders.length === 1)
+  const rest = data.plans.filter(other => !main.includes(other))
+  $('best').replaceChildren(...main.map(option))
+  $('more').hidden = !rest.length
+  $('more').firstElementChild.textContent = `${count(rest.length, 'more combination')}`
+  $('more').lastElementChild.replaceChildren(...rest.map(option))
+  if (rest.includes(plan)) $('more').open = true
+}
+
+function fees() {
+  const stores = Object.keys(data.names).filter(store => !data.deliveries[store] && data.lines.some(line => line.choices[store]?.product))
+  $('fees').hidden = !!data.approved || !stores.length
+  // Keep the form while the user types.
+  if ($('fees').contains(document.activeElement) && document.activeElement.value) return
+  $('fees').lastElementChild.replaceChildren(...stores.map(store => {
+    const input = el('input', {id: `fee-${store}`, inputMode: 'decimal', placeholder: '9.90', required: true, autocomplete: 'off'})
+    const form = el('form', {}, el('label', {htmlFor: input.id, textContent: data.names[store]}), input, el('button', {textContent: 'Add'}))
+    form.onsubmit = event => { event.preventDefault(); const fee = input.value; input.blur(); send('/fee', {store, fee}) }
+    return form
+  }))
+}
+
+// The tool fills the carts and never opens a checkout step. These are the pages where the user goes on.
+const CARTS = {treichel: 'https://delivery.atacadotreichel.com.br/checkout/#/cart'}
+
+function bill(plan) {
+  $('pay').hidden = !plan
   if (!plan) return
-  const fills = plan.orders.map(order => data.fills[order.store]?.state)
-  const done = data.approved && fills.every(state => state === 'done')
-  const names = storeNames(plan)
+  const row = (name, value, className = '') => [el('dt', {className, textContent: name}), el('dd', {className, textContent: value})]
+  const state = store => {
+    const fill = data.fills[store]
+    if (!data.approved) return null
+    if (fill?.state === 'done') return CARTS[store]
+      ? el('dd', {className: 'state'}, el('a', {href: CARTS[store], target: '_blank', rel: 'noreferrer', textContent: 'Cart ready. Check it and pay'}))
+      : el('dt', {className: 'state', textContent: 'Cart ready in the open Chrome window. Check it and pay there.'})
+    if (fill?.state === 'failed') return el('dt', {className: 'state alert', textContent: fill.message})
+    return el('dt', {className: 'state muted', textContent: fill ? 'Filling the cart' : 'Waiting for the agent'})
+  }
+  $('bill').replaceChildren(
+    ...plan.orders.map(order => el('dl', {className: data.approved ? '' : 'detail'}, el('dt', {className: 'name', textContent: data.names[order.store]}),
+      ...row(count(order.lines.length, 'item'), money(order.items)), ...row('Delivery', order.delivery ? money(order.delivery) : 'Free'), state(order.store))),
+    el('dl', {}, ...row('Total', money(plan.total), 'sum')))
+  const states = plan.orders.map(order => data.fills[order.store]?.state)
+  const carts = plan.orders.length === 1 ? 'my cart' : `my ${plan.orders.length} carts`
   $('approve').hidden = !!data.approved
-  $('back').hidden = !data.approved || fills.includes('filling')
+  $('approve').textContent = `Ready, fill ${carts}`
+  $('back').hidden = !data.approved || states.includes('filling')
   $('approve').disabled = $('back').disabled = busy
-  $('approve').textContent = plan.orders.length === 1 ? 'Montar o carrinho' : `Montar os ${plan.orders.length} carrinhos`
-  $('action-text').replaceChildren(done ? 'Carrinhos prontos. Falta só pagar.' : data.approved ? 'Aprovado. O agente vai montar os carrinhos.' : `${names}: `, ...(data.approved ? [] : [fig(plan.total)]))
-  $('action-note').textContent = done ? 'Confira cada carrinho e pague no site do mercado.' : 'Nenhum pedido é feito. Você confere e paga em cada site.'
+  $('note').className = ''
+  $('note').textContent = data.approved && states.every(state => state === 'done') ? 'Nothing is ordered until you pay on the site of the store.'
+    : data.approved ? 'Tell the agent that you are ready. It fills the carts, and you pay.'
+    : plan.missing.length ? `You still need ${without(plan)}.` : 'This does not place an order. You check each cart and pay yourself.'
 }
 
 function render() {
-  if (data.approved) selected = data.approved.join('+')
-  const plan = current()
-  selected = plan && key(plan)
-  // The best plans, always each store alone, and always the selected one.
-  const plans = data.plans.filter((other, i) => i < 5 || other.orders.length === 1 || other === plan)
-  const highest = Math.max(...plans.map(other => other.total))
-  const focused = document.activeElement?.name === 'plan'
-  hero(plan)
-  $('plans').replaceChildren(...plans.map(other => planRow(other, highest)))
-  if (focused) $('plans').querySelector(':checked')?.focus()
-  $('orders').replaceChildren(...(plan?.orders ?? []).map(receipt))
-  incomplete()
-  matrix()
-  action(plan)
+  if (data.approved) chosen = data.approved.join('+')
+  const plan = current(), focused = document.activeElement?.id
+  items(plan)
+  options(plan)
+  fees()
+  bill(plan)
+  if (focused && document.activeElement?.id !== focused) document.getElementById(focused)?.focus({preventScroll: true})
 }
 
 async function send(path, body) {
   busy = true
-  action(current())
+  let problem
   try {
     const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})
-    const answer = await response.json()
+    if (!response.ok) problem = (await response.json()).message
     await load()
-    if (!response.ok) $('action-note').textContent = `Os preços mudaram. Confira o plano de novo. (${answer.message})`
-  } finally {
-    busy = false
-    $('approve').disabled = $('back').disabled = false
+  } catch {
+    problem = 'The page has no connection to the agent. Ask it to open the page again.'
   }
+  busy = false
+  $('approve').disabled = $('back').disabled = false
+  if (problem) { $('note').className = 'alert'; $('note').textContent = problem }
 }
 $('approve').onclick = () => { const plan = current(); send('/approve', {stores: plan.orders.map(order => order.store), total: plan.total}) }
 $('back').onclick = () => send('/revoke', {})
+$('options').onsubmit = event => event.preventDefault()
 
 async function load() {
   const text = await (await fetch('/data')).text()
   if (text === shown) return
   shown = text
   data = JSON.parse(text)
-  const ready = data.plans?.length > 0 || data.incomplete?.length > 0
+  const ready = data.lines?.length > 0
   document.querySelector('main').hidden = !ready
   $('empty').hidden = ready
   $('empty').textContent = data.message ?? ''
   if (ready) render()
-  else $('action').hidden = true
-  $('status').textContent = `Atualizado às ${new Date().toLocaleTimeString('pt-BR', {hour: '2-digit', minute: '2-digit'})}`
+  $('status').textContent = data.message && ready ? data.message
+    : `Updated at ${new Date().toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit'})}`
 }
 
 async function poll() {
@@ -173,8 +174,8 @@ async function poll() {
     setTimeout(poll, 2000)
   } catch {
     // The agent closed the site. The page keeps the last comparison.
-    $('status').textContent = 'Site fechado. Esta é a última comparação.'
-    $('action').hidden = true
+    $('status').textContent = 'The agent closed this page. These are the last prices.'
+    $('approve').disabled = $('back').disabled = true
   }
 }
 poll()
