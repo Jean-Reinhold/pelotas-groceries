@@ -197,6 +197,14 @@ fn data_folder() -> Result<PathBuf> {
         .ok_or_else(|| Error::input("cannot find your home folder. Set XDG_DATA_HOME"))
 }
 
+/// Opens a tab in the Chrome window of this tool, or in the Chrome at GROCERIES_CHROME_URL.
+fn open_browser(host: Option<&str>) -> Result<Browser> {
+    match env::var("GROCERIES_CHROME_URL") {
+        Ok(address) if !address.is_empty() => Browser::attach(&address),
+        _ => Browser::open_for(&data_folder()?.join("chrome"), host),
+    }
+}
+
 fn sync(db: &Db, stores: Vec<StoreId>) -> Result<()> {
     let stores = if stores.is_empty() {
         let mut old = Vec::new();
@@ -278,7 +286,7 @@ fn read_live(db: &Db, terms: &[String], stores: &[StoreId]) -> Result<Vec<Produc
     if stores.is_empty() {
         return Ok(found);
     }
-    let mut browser = Browser::open(&data_folder()?.join("chrome"))?;
+    let mut browser = open_browser(None)?;
     for &store in stores {
         for term in terms {
             let result = GuanabaraLive {
@@ -401,7 +409,7 @@ fn refresh_prices(db: &Db, wanted: &[StoreId]) -> Result<()> {
             .collect();
         // Both branches of Guanabara use the same tab, so they take turns.
         if !live.is_empty() {
-            match data_folder().and_then(|folder| Browser::open(&folder.join("chrome"))) {
+            match open_browser(None) {
                 Ok(mut browser) => {
                     for &branch in &live {
                         let mut source = GuanabaraLive {
@@ -902,9 +910,8 @@ fn close_site() -> Result<bool> {
 }
 
 fn run_setup(db: &Db, check: bool) -> Result<()> {
-    let profile = data_folder()?.join("chrome");
     if check {
-        let mut browser = Browser::open(&profile)?;
+        let mut browser = open_browser(None)?;
         for account in &setup::ACCOUNTS {
             let state = if account.is_signed_in(&mut browser)? {
                 "signed in"
@@ -938,7 +945,7 @@ fn run_setup(db: &Db, check: bool) -> Result<()> {
         db.set_neighbourhood(&name)?;
     }
     println!();
-    let mut browser = Browser::open(&profile)?;
+    let mut browser = open_browser(None)?;
     for account in &setup::ACCOUNTS {
         setup::sign_in(account.name, &mut input, &mut output, || {
             account.is_signed_in(&mut browser)
@@ -959,7 +966,7 @@ fn login(store: StoreId, wait: u64) -> Result<()> {
         println!("{store} needs no account.");
         return Ok(());
     };
-    let mut browser = Browser::open(&data_folder()?.join("chrome"))?;
+    let mut browser = open_browser(None)?;
     if !account.is_signed_in(&mut browser)? {
         println!(
             "Sign in to {} or create an account in the Chrome window. This command goes on by itself.",
@@ -1044,7 +1051,7 @@ fn fill_cart(db: &Db, order: &Order, items: &[Item]) -> Result<String> {
         StoreId::Nicolini => "pelotas.supernicolini.com.br",
         _ => "smguanabaraonline.com.br",
     };
-    let mut browser = Browser::open_for(&data_folder()?.join("chrome"), Some(host))?;
+    let mut browser = open_browser(Some(host))?;
     let result = fill_and_show(db, &mut browser, order, items);
     // The user goes on in this window. After a failure, the user can see what happened.
     browser.leave_open();

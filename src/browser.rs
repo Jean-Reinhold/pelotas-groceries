@@ -22,6 +22,8 @@ pub struct Browser {
     /// The page load that the last `go` started. Answers of an older page do not count.
     page: String,
     process: Option<Child>,
+    /// The tab in a Chrome that serves several tabs over one connection.
+    session: Option<String>,
     keep_tab: bool,
 }
 
@@ -139,14 +141,69 @@ impl Browser {
             }
         };
         let (socket, _) = tungstenite::connect(address).map_err(|e| failed("cannot connect", e))?;
-        let mut browser = Browser {
+        Browser::start(socket, process).prepare()
+    }
+
+    /// Opens a tab in a Chrome that is already open for programs, for example the user's own Chrome with the omp
+    /// extension. The user is signed in to the stores there. The address must be on this computer.
+    pub fn attach(address: &str) -> Result<Browser> {
+        let address = address.trim_end_matches('/');
+        let local = ["http://127.0.0.1:", "http://localhost:"];
+        if !local.iter().any(|start| {
+            address
+                .strip_prefix(start)
+                .is_some_and(|port| port.parse::<u16>().is_ok())
+        }) {
+            return Err(Error::input(
+                "GROCERIES_CHROME_URL must look like http://127.0.0.1:9222",
+            ));
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .into();
+        let version: Value = agent
+            .get(format!("{address}/json/version"))
+            .call()
+            .and_then(|mut answer| answer.body_mut().read_to_string())
+            .map_err(|e| failed("cannot connect", e))
+            .and_then(|text| {
+                serde_json::from_str(&text).map_err(|e| failed("sent unexpected data", e))
+            })?;
+        let socket = version["webSocketDebuggerUrl"]
+            .as_str()
+            .ok_or_else(|| failed("cannot connect", "no address for programs"))?;
+        let (socket, _) = tungstenite::connect(socket).map_err(|e| failed("cannot connect", e))?;
+        let mut browser = Browser::start(socket, None);
+        // Always a new tab. The other tabs belong to the user.
+        let tab = browser.call("Target.createTarget", json!({"url": "about:blank"}))?;
+        let session = browser.call(
+            "Target.attachToTarget",
+            json!({"targetId": tab["targetId"], "flatten": true}),
+        )?;
+        browser.session = Some(
+            session["sessionId"]
+                .as_str()
+                .ok_or_else(|| failed("cannot open a tab", "no session"))?
+                .to_string(),
+        );
+        browser.prepare()
+    }
+
+    fn start(socket: WebSocket<MaybeTlsStream<TcpStream>>, process: Option<Child>) -> Browser {
+        Browser {
             socket,
             last_id: 0,
             events: VecDeque::new(),
             page: String::new(),
             process,
+            session: None,
             keep_tab: false,
-        };
+        }
+    }
+
+    fn prepare(self) -> Result<Browser> {
+        let mut browser = self;
         browser.call("Page.enable", json!({}))?;
         browser.call("Network.enable", json!({}))?;
         // Chrome ignores mouse clicks in a tab that another tab covers.
@@ -182,9 +239,12 @@ impl Browser {
 
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.last_id += 1;
-        let message = json!({"id": self.last_id, "method": method, "params": params}).to_string();
+        let mut message = json!({"id": self.last_id, "method": method, "params": params});
+        if let Some(session) = &self.session {
+            message["sessionId"] = json!(session);
+        }
         self.socket
-            .send(Message::text(message))
+            .send(Message::text(message.to_string()))
             .map_err(|e| failed(method, e))?;
         let deadline = Instant::now() + Duration::from_secs(30);
         while let Some(mut message) = self.read(deadline)? {
@@ -194,7 +254,9 @@ impl Browser {
                 }
                 return Ok(message["result"].take());
             }
-            if message["method"].is_string() {
+            if message["method"].is_string()
+                && message["sessionId"].as_str() == self.session.as_deref()
+            {
                 self.events.push_back(message);
             }
         }
@@ -379,5 +441,18 @@ mod tests {
             "the window is still open"
         );
         fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn connects_only_to_a_chrome_on_this_computer() {
+        for address in [
+            "http://evil.example:9222",
+            "http://127.0.0.1",
+            "http://127.0.0.1:9222/x",
+            "http://127.0.0.1:1@evil.example",
+        ] {
+            let error = Browser::attach(address).err().unwrap().to_string();
+            assert!(error.contains("must look like"), "{address}: {error}");
+        }
     }
 }
