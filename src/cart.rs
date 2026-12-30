@@ -14,6 +14,8 @@ pub struct Line {
     pub id: i64,
     /// What the user needs, in words: "leite integral 1l".
     pub name: String,
+    /// The name for the page, in the language of the user. The search needs the Portuguese name.
+    pub label: Option<String>,
     pub quantity: u32,
     /// What the agent decided for each store. A store without an entry still needs a decision.
     pub choices: BTreeMap<StoreId, Choice>,
@@ -59,6 +61,14 @@ impl Db {
         Ok(db.last_insert_rowid())
     }
 
+    pub fn set_label(&self, line: i64, label: &str) -> Result<()> {
+        let changed = self.lock().execute(
+            "UPDATE line SET label = ? WHERE id = ?",
+            params![label.trim(), line],
+        )?;
+        found(line, changed)
+    }
+
     pub fn set_quantity(&self, line: i64, quantity: u32) -> Result<()> {
         check_quantity(quantity)?;
         let mut db = self.lock();
@@ -91,12 +101,13 @@ impl Db {
 
     pub fn lines(&self) -> Result<Vec<Line>> {
         let db = self.lock();
-        let mut statement = db.prepare("SELECT id, name, quantity FROM line ORDER BY id")?;
+        let mut statement = db.prepare("SELECT id, name, quantity, label FROM line ORDER BY id")?;
         let lines = statement.query_map([], |row| {
             Ok(Line {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 quantity: row.get(2)?,
+                label: row.get(3)?,
                 choices: BTreeMap::new(),
             })
         })?;
@@ -162,11 +173,13 @@ mod tests {
         let milk = db.add_line("  leite   integral 1l ", 6).unwrap();
         let rice = db.add_line("arroz 5kg", 1).unwrap();
         db.set_quantity(milk, 12).unwrap();
+        db.set_label(milk, " Whole milk, 1 L ").unwrap();
         assert_eq!(
             db.lines().unwrap()[0],
             Line {
                 id: milk,
                 name: "leite integral 1l".into(),
+                label: Some("Whole milk, 1 L".into()),
                 quantity: 12,
                 choices: BTreeMap::new(),
             }

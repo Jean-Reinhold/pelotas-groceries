@@ -71,9 +71,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Add lines to the cart, for example "leite integral 1l:6"
+    /// Add lines to the cart, for example "leite integral 1l:6=Whole milk, 1 L".
+    /// The search needs the Portuguese name. The page shows the label
     Add {
-        #[arg(required = true, value_name = "NAME[:QUANTITY]")]
+        #[arg(required = true, value_name = "NAME[:QUANTITY][=LABEL]")]
         lines: Vec<String>,
     },
     /// Show the cart and what is still open
@@ -777,8 +778,14 @@ fn run(cli: Cli) -> Result<()> {
         } => find(&db, &terms, limit, &stores, offline, json),
         Command::Add { lines } => {
             for line in lines {
-                let (name, quantity) = split_quantity(&line)?;
-                db.add_line(name, quantity)?;
+                let (line, label) = line
+                    .split_once('=')
+                    .map_or((line.as_str(), None), |(line, label)| (line, Some(label)));
+                let (name, quantity) = split_quantity(line)?;
+                let id = db.add_line(name, quantity)?;
+                if let Some(label) = label {
+                    db.set_label(id, label)?;
+                }
             }
             show_cart(&db, false)
         }

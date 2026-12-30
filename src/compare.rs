@@ -222,6 +222,7 @@ mod tests {
         Line {
             id,
             name: format!("line {id}"),
+            label: None,
             quantity: 1,
             choices: choices.into_iter().collect(),
         }

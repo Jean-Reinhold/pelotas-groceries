@@ -21,7 +21,7 @@ pub struct Db {
 }
 
 /// Each entry brings the database one version further. Never change an entry, only add new ones.
-const VERSIONS: [&str; 7] = [
+const VERSIONS: [&str; 8] = [
     "
     CREATE TABLE product (
         store TEXT NOT NULL,
@@ -68,6 +68,9 @@ const VERSIONS: [&str; 7] = [
     DELETE FROM delivery WHERE store = 'amazon';
     DELETE FROM approval;
     DELETE FROM fill;
+",
+    "
+    ALTER TABLE line ADD COLUMN label TEXT;
 ",
 ];
 
