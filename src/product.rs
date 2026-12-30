@@ -176,11 +176,12 @@ impl Product {
     }
 
     /// The price per kilogram, liter or piece.
-    pub fn unit_price(&self) -> Option<Money> {
+    pub fn unit_price(&self, member: bool) -> Option<Money> {
+        let price = self.club_price.filter(|_| member).or(self.price)?;
         if self.by_weight {
-            self.price
+            Some(price)
         } else {
-            self.content?.unit_price(self.price?)
+            self.content?.unit_price(price)
         }
     }
 
@@ -251,7 +252,7 @@ mod tests {
         };
         assert_eq!(banana.cost(Money(898), 1), Money(90));
         assert_eq!(banana.cost(Money(898), 10), Money(898));
-        assert_eq!(banana.unit_price(), Some(Money(898)));
+        assert_eq!(banana.unit_price(false), Some(Money(898)));
         let milk = Product::new(StoreId::Nicolini, "2", "LEITE 1L", "");
         assert_eq!(milk.cost(Money(489), 6), Money(2934));
     }
@@ -269,6 +270,10 @@ mod tests {
             [898, 2694, 3692]
         );
         assert_eq!(cocoa.total(false, 4), Some(Money(3992)));
+        assert_eq!(
+            [true, false].map(|member| cocoa.unit_price(member).unwrap().0),
+            [2566, 2851]
+        );
         let open = Product {
             club_limit: None,
             ..cocoa.clone()

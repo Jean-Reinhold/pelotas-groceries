@@ -64,6 +64,17 @@ pub struct OrderLine {
     pub total: Money,
 }
 
+/// The stores whose club prices this user pays: the clubs of the user, and the ones that are open to everybody.
+pub fn active_clubs(db: &Db) -> Result<BTreeSet<StoreId>> {
+    let mut clubs = db.clubs()?;
+    clubs.extend(
+        StoreId::ALL
+            .into_iter()
+            .filter(|store| store.club_is_open()),
+    );
+    Ok(clubs)
+}
+
 /// What this user pays for one unit.
 pub fn price(product: &Product, clubs: &BTreeSet<StoreId>) -> Option<Money> {
     product
@@ -211,13 +222,7 @@ impl Comparison {
         }
         let mut deliveries = db.deliveries()?;
         assume_fees(&mut deliveries);
-        let mut clubs = db.clubs()?;
-        clubs.extend(
-            StoreId::ALL
-                .into_iter()
-                .filter(|store| store.club_is_open()),
-        );
-        Ok(Comparison::new(lines, deliveries, clubs))
+        Ok(Comparison::new(lines, deliveries, active_clubs(db)?))
     }
 
     /// How many chosen products have a price that is older than a day. Prices often change every day.

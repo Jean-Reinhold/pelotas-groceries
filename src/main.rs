@@ -7,7 +7,7 @@ use groceries::{
     candidates::{self, Match},
     carts::{GuanabaraCart, NicoliniCart, PeruzzoCart, TreichelCart},
     catalog::Catalog,
-    compare::{Comparison, Gap, Order, Plan},
+    compare::{Comparison, Gap, Order, Plan, active_clubs},
     db::{Db, now},
     delivery,
     error::{Error, Result},
@@ -327,6 +327,7 @@ fn find(
     for store in StoreId::ALL.into_iter().filter(wanted) {
         catalogs.insert(store, Catalog::new(db.catalog(store)?));
     }
+    let clubs = active_clubs(db)?;
     let mut all = Vec::new();
     for term in terms {
         let found = candidates::find(db, &catalogs, term, limit)?;
@@ -353,7 +354,7 @@ fn find(
             let p = &candidate.product;
             let compare = p
                 .content
-                .zip(p.unit_price())
+                .zip(p.unit_price(clubs.contains(&p.store)))
                 .map_or("-".into(), |(c, price)| {
                     format!("{price}/{}", c.unit.symbol())
                 });
