@@ -15,6 +15,7 @@ pub mod http;
 pub mod money;
 pub mod optimize;
 pub mod product;
+pub mod refresh;
 pub mod search;
 pub mod settings;
 pub mod setup;

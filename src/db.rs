@@ -204,6 +204,16 @@ impl Db {
         Ok(())
     }
 
+    /// Saves the present price of one product in the catalogue and in every line that uses the product.
+    pub fn update_product(&self, product: &mut Product) -> Result<()> {
+        self.save_live(std::slice::from_mut(product))?;
+        self.lock().execute(
+            "UPDATE choice SET data = ?, read_at = ? WHERE store = ? AND json_extract(data, '$.sku') = ?",
+            params![to_json(product)?, product.read_at, product.store.slug(), product.sku],
+        )?;
+        Ok(())
+    }
+
     pub fn catalog(&self, store: StoreId) -> Result<Vec<Product>> {
         self.products("SELECT data FROM product WHERE store = ?", &[&store.slug()])
     }
