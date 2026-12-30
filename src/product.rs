@@ -34,6 +34,14 @@ impl StoreId {
         }
     }
 
+    /// Whether the store gives its club prices to every customer online, also without a sign-in.
+    pub fn club_is_open(self) -> bool {
+        matches!(
+            self,
+            StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida
+        )
+    }
+
     /// The store shows prices only in a browser, one search at a time.
     pub fn is_live(self) -> bool {
         matches!(
@@ -98,6 +106,9 @@ pub struct Product {
     /// The price for members of the store's loyalty club, when it is lower.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub club_price: Option<Money>,
+    /// How many units get the club price. The rest costs the normal price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub club_limit: Option<u32>,
     /// The store quotes every price per kilogram. One unit in the cart weighs `content`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_weight: bool,
@@ -134,6 +145,7 @@ impl Product {
             price: None,
             list_price: None,
             club_price: None,
+            club_limit: None,
             by_weight: false,
             max_quantity: None,
             url: url.into(),
@@ -151,6 +163,16 @@ impl Product {
             }
             None => price * packs,
         }
+    }
+
+    /// What the packs cost in total for a member of the club, or for another customer.
+    pub fn total(&self, member: bool, packs: u32) -> Option<Money> {
+        let price = self.price?;
+        let Some(club) = self.club_price.filter(|_| member) else {
+            return Some(self.cost(price, packs));
+        };
+        let cheap = self.club_limit.map_or(packs, |limit| limit.min(packs));
+        Some(self.cost(club, cheap) + self.cost(price, packs - cheap))
     }
 
     /// The price per kilogram, liter or piece.
@@ -232,5 +254,35 @@ mod tests {
         assert_eq!(banana.unit_price(), Some(Money(898)));
         let milk = Product::new(StoreId::Nicolini, "2", "LEITE 1L", "");
         assert_eq!(milk.cost(Money(489), 6), Money(2934));
+    }
+
+    #[test]
+    fn gives_the_club_price_only_up_to_the_limit() {
+        let cocoa = Product {
+            price: Some(Money(998)),
+            club_price: Some(Money(898)),
+            club_limit: Some(3),
+            ..Product::new(StoreId::GuanabaraDomPedro, "1", "ACHOCOLATADO 350G", "")
+        };
+        assert_eq!(
+            [1, 3, 4].map(|packs| cocoa.total(true, packs).unwrap().0),
+            [898, 2694, 3692]
+        );
+        assert_eq!(cocoa.total(false, 4), Some(Money(3992)));
+        let open = Product {
+            club_limit: None,
+            ..cocoa.clone()
+        };
+        assert_eq!(open.total(true, 10), Some(Money(8980)));
+        // 11 kg of onions in units of 0.2 kg. The first 10 kg have the club price.
+        let onions = Product {
+            price: Some(Money(799)),
+            club_price: Some(Money(699)),
+            club_limit: Some(50),
+            by_weight: true,
+            content: Some(Content::new(0.2, crate::size::Unit::Kilogram)),
+            ..cocoa
+        };
+        assert_eq!(onions.total(true, 55), Some(Money(6990 + 799)));
     }
 }

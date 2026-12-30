@@ -41,6 +41,7 @@ pub fn refresh(db: &Db, store: StoreId, source: &mut dyn SingleSource) -> Result
             price: None,
             list_price: None,
             club_price: None,
+            club_limit: None,
             ..known.clone()
         });
         db.update_product(&mut product)?;

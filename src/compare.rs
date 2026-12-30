@@ -76,9 +76,9 @@ pub fn price(product: &Product, clubs: &BTreeSet<StoreId>) -> Option<Money> {
 pub fn cost(choice: &Choice, clubs: &BTreeSet<StoreId>) -> Option<Money> {
     let product = choice.product.as_ref()?;
     let in_stock = product.max_quantity.is_none_or(|max| choice.packs <= max);
-    price(product, clubs)
+    product
+        .total(clubs.contains(&product.store), choice.packs)
         .filter(|_| in_stock)
-        .map(|price| product.cost(price, choice.packs))
 }
 
 /// Gives every store without a fee the highest known one, so that an assumption never makes a store look cheap.
@@ -211,7 +211,13 @@ impl Comparison {
         }
         let mut deliveries = db.deliveries()?;
         assume_fees(&mut deliveries);
-        Ok(Comparison::new(lines, deliveries, db.clubs()?))
+        let mut clubs = db.clubs()?;
+        clubs.extend(
+            StoreId::ALL
+                .into_iter()
+                .filter(|store| store.club_is_open()),
+        );
+        Ok(Comparison::new(lines, deliveries, clubs))
     }
 
     /// How many chosen products have a price that is older than a day. Prices often change every day.
