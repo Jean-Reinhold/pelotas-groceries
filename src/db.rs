@@ -3,6 +3,7 @@
 use crate::{
     error::{Error, Result},
     product::{Product, StoreId},
+    size::Content,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
@@ -221,6 +222,10 @@ impl Db {
             )?;
             if product.store.is_live() && product.read_at < oldest {
                 (product.price, product.list_price, product.club_price) = (None, None, None);
+            }
+            // A newer version can read more sizes. Only Treichel also gives the size apart from the name.
+            if product.store != StoreId::Treichel && !product.by_weight {
+                product.content = Content::from_name(&product.name);
             }
             products.push(product);
         }
