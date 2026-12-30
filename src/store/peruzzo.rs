@@ -45,7 +45,6 @@ impl Item {
         // The store quotes weighed goods per kilogram. One unit in the cart is the smallest weight.
         let weight = self.initial_weight.filter(|w| *w > 0.0);
         let per_unit = weight.unwrap_or(1.0);
-        let money = |reais: f64| Money::from_reais(reais * per_unit);
         let units = self
             .stock
             .map_or(f64::MAX, |stock| stock / per_unit)
@@ -56,9 +55,9 @@ impl Item {
         let sale = self
             .price_with_discount
             .filter(|sale| *sale > 0.0 && *sale < self.price)
-            .map(money);
+            .map(Money::from_reais);
         let club = self.club_sale.is_some();
-        let full = money(self.price);
+        let full = Money::from_reais(self.price);
         let base = Product::new(
             StoreId::Peruzzo,
             self.id,
@@ -75,6 +74,7 @@ impl Item {
             },
             list_price: sale.filter(|_| !club).map(|_| full),
             club_price: sale.filter(|_| club),
+            by_weight: weight.is_some(),
             content: weight
                 .map(|w| Content::new(w, Unit::Kilogram))
                 .or(base.content),
@@ -236,12 +236,12 @@ mod tests {
                 ("1", money(459), None, None),
                 ("2", money(398), None, money(349)),
                 ("3", money(400), money(500), None),
-                ("4", money(350), None, None),
+                ("4", money(699), None, None),
             ]
         );
         let banana = &page.products[3];
         assert_eq!(banana.content, Some(Content::new(0.5, Unit::Kilogram)));
-        assert_eq!(banana.unit_price(), money(700));
+        assert_eq!(banana.cost(Money(699), 2), Money(699));
         assert_eq!(
             page.products[0].url,
             "https://www.compreperuzzo.com.br/pelotas/produto/m/s-9"
