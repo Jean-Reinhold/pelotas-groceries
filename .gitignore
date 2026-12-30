@@ -1,9 +1,3 @@
-# Catalogue downloads
-/treichel-*/
-catalog.csv
-catalog.jsonl
-metadata.json
-
 # Browser exports can contain tokens
 *.har
 .env
@@ -11,3 +5,8 @@ metadata.json
 
 # Rust build output
 /target/
+
+# Local data, in case somebody points XDG_DATA_HOME at this folder
+/groceries/
+*.db
+*.db-*
