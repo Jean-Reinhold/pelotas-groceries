@@ -61,7 +61,9 @@ groceries choose 1 treichel:12921 nicolini:1003923 peruzzo:15938 guanabara-dom-p
 `find` returns more than you need. You make the decision:
 
 - `MATCH` is `all` when the name has every word, `barcode` when the barcode equals that of such a product, and `some` for a partial match. Stores shorten names, so a `some` can be the right product: `PAPEL HIG DOBLE FD 30MT 12U` is 2-ply toilet paper with 12 rolls of 30 m.
-- `COMPARE` is the price per kilogram, liter or piece.
+- `CLUB` is the price for club members. Guanabara gives it to everybody online. Nicolini and Peruzzo give it to members, so ask the user once about these clubs and run `groceries club nicolini peruzzo` with the right ones. The Peruzzo sign-in sets its club.
+- A club price can have a limit per customer, for example 3 units. The comparison counts the rest at the normal price.
+- `COMPARE` is the price per kilogram, liter or piece that the user pays, with the club price where it applies.
 - Guanabara shows prices only in a browser, so `find` opens a Chrome window. A product without a price is not on sale today.
 - Decide for every store. Use `none` when a store has nothing equal.
 - When the packs differ, set their number: `nicolini:2560x2`.
