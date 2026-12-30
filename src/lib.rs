@@ -1,6 +1,7 @@
 //! Compares grocery carts across the online supermarkets of Pelotas, Brazil.
 
 pub mod browser;
+pub mod candidates;
 pub mod cart;
 pub mod catalog;
 pub mod db;
