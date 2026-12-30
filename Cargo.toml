@@ -14,4 +14,5 @@ scraper = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
+tungstenite = "0.26"
 ureq = "3"

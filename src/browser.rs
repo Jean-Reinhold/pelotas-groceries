@@ -1,0 +1,314 @@
+//! Drives a visible Chrome window for the shops that answer only to a browser.
+//!
+//! The window uses its own profile, apart from the user's Chrome. It does not hide that a program controls it.
+
+use crate::error::{Error, Result};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    fs,
+    net::TcpStream,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
+
+pub struct Browser {
+    socket: WebSocket<MaybeTlsStream<TcpStream>>,
+    last_id: u64,
+    events: VecDeque<Value>,
+    process: Option<Child>,
+}
+
+fn failed(what: &str, reason: impl ToString) -> Error {
+    Error::Network {
+        host: "Chrome".into(),
+        reason: format!("{what}: {}", reason.to_string()),
+    }
+}
+
+fn find_chrome() -> Result<PathBuf> {
+    const NAMES: [&str; 7] = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/snap/bin/chromium",
+    ];
+    std::env::var_os("MERCADOS_CHROME")
+        .map(PathBuf::from)
+        .or_else(|| NAMES.iter().map(PathBuf::from).find(|path| path.exists()))
+        .ok_or_else(|| Error::input("Guanabara and Amazon need Google Chrome. Install it, or set MERCADOS_CHROME to its path"))
+}
+
+/// Asks Chrome for the address of a new tab. The profile folder has the port of the window that uses it.
+fn new_tab(profile: &Path) -> Option<String> {
+    let port: u16 = fs::read_to_string(profile.join("DevToolsActivePort"))
+        .ok()?
+        .lines()
+        .next()?
+        .parse()
+        .ok()?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(3)))
+        .build()
+        .into();
+    let body = agent
+        .put(format!("http://127.0.0.1:{port}/json/new?about:blank"))
+        .send_empty()
+        .ok()?
+        .body_mut()
+        .read_to_string()
+        .ok()?;
+    let tab: Value = serde_json::from_str(&body).ok()?;
+    Some(tab["webSocketDebuggerUrl"].as_str()?.to_string())
+}
+
+impl Browser {
+    /// Opens a tab in the window of this profile. Starts Chrome when the window is not open.
+    pub fn open(profile: &Path) -> Result<Browser> {
+        fs::create_dir_all(profile)?;
+        let (address, process) = match new_tab(profile) {
+            Some(address) => (address, None),
+            None => {
+                let _ = fs::remove_file(profile.join("DevToolsActivePort"));
+                let mut process = Command::new(find_chrome()?)
+                    .arg(format!("--user-data-dir={}", profile.display()))
+                    .args([
+                        "--remote-debugging-port=0",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        "about:blank",
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| failed("cannot start", e))?;
+                let deadline = Instant::now() + Duration::from_secs(20);
+                loop {
+                    if let Some(address) = new_tab(profile) {
+                        break (address, Some(process));
+                    }
+                    if Instant::now() > deadline {
+                        let _ = process.kill();
+                        let _ = process.wait();
+                        return Err(failed("cannot start", "no answer after 20 seconds"));
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        };
+        let (socket, _) = tungstenite::connect(address).map_err(|e| failed("cannot connect", e))?;
+        let mut browser = Browser {
+            socket,
+            last_id: 0,
+            events: VecDeque::new(),
+            process,
+        };
+        browser.call("Page.enable", json!({}))?;
+        browser.call("Network.enable", json!({}))?;
+        Ok(browser)
+    }
+
+    /// Reads the next message. None means that the time is over.
+    fn read(&mut self, deadline: Instant) -> Result<Option<Value>> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        if let MaybeTlsStream::Plain(stream) = self.socket.get_ref() {
+            stream.set_read_timeout(Some(left))?;
+        }
+        match self.socket.read() {
+            Ok(Message::Text(text)) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|e| failed("sent unexpected data", e)),
+            Ok(_) => Ok(Some(Value::Null)),
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(failed("closed the connection", e)),
+        }
+    }
+
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.last_id += 1;
+        let message = json!({"id": self.last_id, "method": method, "params": params}).to_string();
+        self.socket
+            .send(Message::text(message))
+            .map_err(|e| failed(method, e))?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while let Some(mut message) = self.read(deadline)? {
+            if message["id"] == self.last_id {
+                if let Some(error) = message["error"]["message"].as_str() {
+                    return Err(failed(method, error));
+                }
+                return Ok(message["result"].take());
+            }
+            if message["method"].is_string() {
+                self.events.push_back(message);
+            }
+        }
+        Err(failed(method, "no answer after 30 seconds"))
+    }
+
+    /// Runs JavaScript in the page and returns its value. Waits for a promise.
+    pub fn run(&mut self, script: &str) -> Result<Value> {
+        let mut answer = self.call(
+            "Runtime.evaluate",
+            json!({"expression": script, "awaitPromise": true, "returnByValue": true}),
+        )?;
+        if let Some(error) = answer.get("exceptionDetails") {
+            let text = error["exception"]["description"]
+                .as_str()
+                .unwrap_or("the page script failed");
+            return Err(failed("page", text.lines().next().unwrap_or_default()));
+        }
+        Ok(answer["result"]["value"].take())
+    }
+
+    pub fn go(&mut self, url: &str) -> Result<()> {
+        self.events.clear();
+        let answer = self.call("Page.navigate", json!({"url": url}))?;
+        match answer["errorText"].as_str() {
+            Some(error) => Err(failed("cannot open the page", error)),
+            None => Ok(()),
+        }
+    }
+
+    /// Waits until the script gives a value other than null, false or an empty string.
+    pub fn wait_for(&mut self, script: &str, limit: Duration) -> Result<Option<Value>> {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            match self.run(script) {
+                Ok(Value::Null | Value::Bool(false)) => {}
+                Ok(Value::String(text)) if text.is_empty() => {}
+                Ok(value) => return Ok(Some(value)),
+                // The page can change while the script runs.
+                Err(Error::Network { reason, .. })
+                    if reason.contains("context") || reason.contains("navigated") => {}
+                Err(error) => return Err(error),
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        Ok(None)
+    }
+
+    /// Waits for an answer that the page itself requested since the last `go`. Returns its status and text.
+    pub fn response(
+        &mut self,
+        wanted: impl Fn(&str) -> bool,
+        limit: Duration,
+    ) -> Result<Option<(u16, String)>> {
+        let deadline = Instant::now() + limit;
+        let mut found: Option<(String, u16)> = None;
+        loop {
+            let event = match self.events.pop_front() {
+                Some(event) => event,
+                None => match self.read(deadline)? {
+                    Some(event) => event,
+                    None => return Ok(None),
+                },
+            };
+            let params = &event["params"];
+            let id = params["requestId"].as_str().unwrap_or_default();
+            match event["method"].as_str() {
+                Some("Network.responseReceived")
+                    if found.is_none()
+                        && wanted(params["response"]["url"].as_str().unwrap_or_default()) =>
+                {
+                    // A preflight has no content of its own.
+                    if params["type"] != "Preflight" {
+                        found = Some((
+                            id.to_string(),
+                            params["response"]["status"].as_u64().unwrap_or(0) as u16,
+                        ));
+                    }
+                }
+                Some("Network.loadingFinished" | "Network.loadingFailed")
+                    if found.as_ref().is_some_and(|(wanted, _)| wanted == id) =>
+                {
+                    let (id, status) = found.expect("the guard checked it");
+                    let body = self.call("Network.getResponseBody", json!({"requestId": id}))?;
+                    return Ok(Some((
+                        status,
+                        body["body"].as_str().unwrap_or_default().to_string(),
+                    )));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Leaves the window open for the user.
+    pub fn leave_open(mut self) {
+        self.process = None;
+    }
+}
+
+impl Drop for Browser {
+    /// Closes the window that this tool started. Keeps a window that was open before.
+    fn drop(&mut self) {
+        let Some(mut process) = self.process.take() else {
+            return;
+        };
+        // A clean exit lets Chrome save the cart and the cookies.
+        let _ = self.call("Browser.close", json!({}));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if matches!(process.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = process.kill();
+        let _ = process.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run with: cargo test browser -- --ignored
+    #[test]
+    #[ignore = "opens a Chrome window"]
+    fn runs_a_script_and_reads_an_answer() {
+        let profile = std::env::temp_dir().join(format!("mercados-chrome-{}", std::process::id()));
+        let mut browser = Browser::open(&profile).unwrap();
+        assert_eq!(browser.run("Promise.resolve(6 * 7)").unwrap(), 42);
+        assert!(
+            browser
+                .run("missing.name")
+                .unwrap_err()
+                .to_string()
+                .contains("ReferenceError")
+        );
+        browser.go("data:text/html,<title>ok</title>").unwrap();
+        assert_eq!(
+            browser
+                .wait_for("document.title", Duration::from_secs(5))
+                .unwrap(),
+            Some("ok".into())
+        );
+        assert_eq!(
+            browser
+                .wait_for("null", Duration::from_millis(300))
+                .unwrap(),
+            None
+        );
+        drop(browser);
+        assert!(new_tab(&profile).is_none(), "the window is still open");
+        fs::remove_dir_all(profile).unwrap();
+    }
+}
