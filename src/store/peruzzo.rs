@@ -2,7 +2,7 @@
 //!
 //! The category pages carry the products as JSON inside their scripts.
 
-use super::{CatalogSource, Progress};
+use super::{CatalogSource, Progress, SingleSource};
 use crate::{
     error::{Error, Result},
     http::Http,
@@ -160,6 +160,18 @@ impl<H: Http> CatalogSource for Peruzzo<H> {
     }
 }
 
+impl<H: Http> SingleSource for Peruzzo<H> {
+    fn read(&mut self, known: &Product) -> Result<Option<Product>> {
+        let page = match self.http.read(&known.url) {
+            Ok(page) => page.body,
+            Err(Error::Status { status: 404, .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let found = parse_page(&page)?.products;
+        Ok(found.into_iter().find(|product| product.sku == known.sku))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +263,32 @@ mod tests {
             (page.products[0].max_quantity, page.products[2].max_quantity),
             (Some(919), None)
         );
+    }
+
+    #[test]
+    fn reads_one_product_again() {
+        struct Shop(String);
+        impl Http for Shop {
+            fn send(&self, _: &crate::http::Request) -> Result<crate::http::Response> {
+                Ok(crate::http::Response {
+                    status: 200,
+                    headers: vec![],
+                    body: self.0.clone(),
+                })
+            }
+        }
+        let html = page(&[
+            item("8", "OUTRO", 1.0, 0.0, None, 9.0, false),
+            item("7", "LEITE", 4.99, 0.0, None, 9.0, false),
+        ]);
+        let read = |sku: &str| {
+            Peruzzo {
+                http: Shop(html.clone()),
+            }
+            .read(&Product::new(StoreId::Peruzzo, sku, "LEITE", ""))
+            .unwrap()
+        };
+        assert_eq!(read("7").unwrap().price, Some(Money(499)));
+        assert_eq!(read("6"), None);
     }
 }
