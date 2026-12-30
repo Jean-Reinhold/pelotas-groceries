@@ -3,7 +3,10 @@
 use crate::{
     compare::{Comparison, cost},
     db::{Db, to_json},
+    delivery,
     error::{Error, Result},
+    money::Money,
+    optimize::Delivery,
     product::StoreId,
 };
 use serde::Deserialize;
@@ -86,18 +89,49 @@ pub fn data(db: &Db) -> Result<Value> {
     Ok(data)
 }
 
-/// Handles the two buttons of the page.
+/// Handles the controls of the page.
 fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
     #[derive(Deserialize)]
     struct Approve {
         stores: Vec<StoreId>,
         total: i64,
     }
-    if path == "/revoke" {
-        return db.revoke();
+    #[derive(Deserialize)]
+    struct Pick {
+        line: i64,
+        store: Option<StoreId>,
     }
-    let wanted: Approve = serde_json::from_str(text).map_err(|e| Error::input(e.to_string()))?;
-    db.approve(&wanted.stores, wanted.total)
+    #[derive(Deserialize)]
+    struct Fee {
+        store: StoreId,
+        fee: String,
+    }
+    fn read<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T> {
+        serde_json::from_str(text).map_err(|e| Error::input(e.to_string()))
+    }
+    match path {
+        "/approve" => {
+            let wanted: Approve = read(text)?;
+            db.approve(&wanted.stores, wanted.total)
+        }
+        "/pick" => {
+            let pick: Pick = read(text)?;
+            db.pick(pick.line, pick.store)
+        }
+        "/fee" => {
+            let wanted: Fee = read(text)?;
+            let fee = Money::parse(&wanted.fee)
+                .ok_or_else(|| Error::input("Enter an amount such as 9.90."))?;
+            db.set_delivery(
+                wanted.store,
+                &Delivery {
+                    fee,
+                    ..delivery::published(wanted.store)
+                },
+            )
+        }
+        _ => db.revoke(),
+    }
 }
 
 impl Site {
@@ -165,7 +199,9 @@ impl Site {
             } else {
                 (403, "forbidden".into())
             };
-        } else if method == Method::Post && matches!(path.as_str(), "/approve" | "/revoke") {
+        } else if method == Method::Post
+            && matches!(path.as_str(), "/approve" | "/revoke" | "/pick" | "/fee")
+        {
             // A form of another website cannot send this origin together with JSON.
             let own = value("Origin")
                 .is_some_and(|origin| origin == format!("http://127.0.0.1:{}", self.port))
@@ -210,7 +246,7 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{money::Money, product::Product};
+    use crate::product::Product;
     use std::{io::Write, net::TcpStream, thread};
 
     fn ask(port: u16, method: &str, path: &str, host: &str, body: &str) -> (u16, String) {
