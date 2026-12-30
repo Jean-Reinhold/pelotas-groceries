@@ -48,7 +48,7 @@ It asks for your postal code and neighbourhood, lets you sign in to the stores, 
 | Treichel | Catalogue | Read for your postal code | Yes |
 | Guanabara | Live, in Chrome | You enter it, or the tool assumes one | Yes |
 | Nicolini | Catalogue | Read for your neighbourhood | Yes |
-| Peruzzo | Catalogue | You enter it, or the tool assumes one | Not yet |
+| Peruzzo | Catalogue | Read for the address of your account | Yes, after you sign in |
 
 ## Your data
 

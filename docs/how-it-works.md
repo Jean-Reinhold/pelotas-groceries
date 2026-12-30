@@ -32,7 +32,7 @@ Before the tool records a decision, [src/specs.rs](../src/specs.rs) compares the
 
 [src/optimize.rs](../src/optimize.rs) finds the cheapest split for every set of stores. It counts the delivery fee, the minimum order and free delivery from an amount. It goes through the list line by line and keeps only the cheapest way to each set of order amounts, so the result is exact. The tests compare it with brute force on 2,000 random lists.
 
-When a store does not tell its fee, the tool assumes the highest fee of the other stores and marks it. The real fee can change with the cart. After the tool fills a cart of Treichel or Nicolini, it reads the fee again and tells you about a difference.
+When a store does not tell its fee, the tool assumes the highest fee of the other stores and marks it. The real fee can change with the cart. After the tool fills a cart of Treichel, Nicolini or Peruzzo, it reads the fee again and tells you about a difference.
 
 ## The page
 
@@ -42,7 +42,7 @@ An approval holds the exact orders. When a price, a product, a quantity or a fee
 
 ## The carts
 
-`groceries fill` reads the cart, changes only the approved products, reads the cart again, and compares every product. It reports a failure when something differs, and it never repeats a change by itself. At Guanabara it clicks the buttons of the shop.
+`groceries fill` reads the cart, changes only the approved products, reads the cart again, and compares every product. It reports a failure when something differs, and it never repeats a change by itself. At Guanabara it clicks the buttons of the shop. At Peruzzo it uses your sign-in, and asks the shop only for products, amounts, the delivery fee and the ID of your address. It never reads your name, your address or your contact details.
 
 [spec/Cart.tla](../spec/Cart.tla) models this for Treichel, whose store has no safe way to change a cart that somebody else changes at the same moment. TLC checks every order of events in small carts:
 
