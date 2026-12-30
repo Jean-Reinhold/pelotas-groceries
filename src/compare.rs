@@ -3,6 +3,7 @@
 use crate::{
     cart::{Choice, Line},
     db::Db,
+    delivery,
     error::{Error, Result},
     money::Money,
     optimize::{self, Costs, Delivery},
@@ -15,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Comparison {
     pub lines: Vec<Line>,
     /// The fee per store. A store without an entry has an unknown fee, which counts as zero.
+    /// Its published minimum order still applies.
     pub deliveries: BTreeMap<StoreId, Delivery>,
     /// The stores whose club prices count.
     pub clubs: BTreeSet<StoreId>,
@@ -112,7 +114,12 @@ impl Comparison {
             .collect();
         let rules: Vec<Delivery> = stores
             .iter()
-            .map(|s| deliveries.get(s).copied().unwrap_or_default())
+            .map(|s| {
+                deliveries
+                    .get(s)
+                    .copied()
+                    .unwrap_or_else(|| delivery::published(*s))
+            })
             .collect();
         let plans = optimize::compare(&costs, &rules)
             .into_iter()
@@ -295,11 +302,12 @@ mod tests {
 
     #[test]
     fn reports_a_product_with_too_little_stock() {
+        // Above the minimum order of Treichel.
         let lines = vec![line(
             1,
             [
                 choice(StoreId::Peruzzo, 398, None, 6, Some(5)),
-                choice(StoreId::Treichel, 500, None, 6, Some(6)),
+                choice(StoreId::Treichel, 5000, None, 6, Some(6)),
             ],
         )];
         let result = Comparison::new(lines, BTreeMap::new(), BTreeSet::new());
