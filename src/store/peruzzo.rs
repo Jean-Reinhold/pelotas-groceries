@@ -2,17 +2,17 @@
 //!
 //! The category pages carry the products as JSON inside their scripts.
 
-#![allow(dead_code)] // The catalogue download comes in the next change.
-
+use super::{CatalogSource, Progress};
 use crate::{
     error::{Error, Result},
+    http::Http,
     money::Money,
     product::{Product, StoreId},
     size::{Content, Unit},
 };
 use regex::Regex;
 use serde::Deserialize;
-use std::sync::LazyLock;
+use std::{collections::BTreeSet, sync::LazyLock};
 
 const HOST: &str = "https://www.compreperuzzo.com.br";
 
@@ -130,6 +130,39 @@ fn parse_page(html: &str) -> Result<Page> {
         products,
         last_page,
     })
+}
+
+impl<H: Http> CatalogSource for Peruzzo<H> {
+    fn catalog(&self, progress: Progress) -> Result<Vec<Product>> {
+        let home = self.http.read(&format!("{HOST}/pelotas"))?.body;
+        let categories: BTreeSet<&str> = CATEGORY
+            .captures_iter(&home)
+            .filter_map(|c| c.get(1))
+            .map(|m| m.as_str())
+            .collect();
+        if categories.is_empty() {
+            return Err(Error::data(
+                "the Peruzzo home page has no categories that this tool can read",
+            ));
+        }
+        let mut products = Vec::new();
+        for (i, category) in categories.iter().enumerate() {
+            let (mut page, mut last_page) = (1, 1);
+            while page <= last_page {
+                let mut found = parse_page(
+                    &self
+                        .http
+                        .read(&format!("{HOST}{category}?page={page}"))?
+                        .body,
+                )?;
+                products.append(&mut found.products);
+                last_page = last_page.max(found.last_page);
+                page += 1;
+            }
+            progress(&format!("category {} of {}", i + 1, categories.len()));
+        }
+        Ok(products)
+    }
 }
 
 #[cfg(test)]
