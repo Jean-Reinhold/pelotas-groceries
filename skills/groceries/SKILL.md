@@ -57,11 +57,14 @@ If a shop refuses the request, stop. Do not retry in a loop.
 ## 4. Compare and show the page
 
 ```bash
+groceries refresh
 groceries compare
 groceries open
 ```
 
-Tell the user the best plan in one or two sentences, and that the page is open. On the page, the user can buy an item at another store, correct a delivery fee or time, and approve a plan. The page shows each later change of the list.
+`refresh` reads the prices of the chosen products again, in about ten seconds. The catalogues can be a week old, so run it before you show a price to the user. If it says that a product is not sold now, choose another one.
+
+Tell the user the best plan in one or two sentences, and that the page is open. On the page, the user can change a quantity, remove an item, buy it at another store, correct a delivery fee or time, mark store clubs, and approve a plan. The page also shows your later changes. Run `groceries cart` before you change the list again, because the user can have changed it.
 
 A fee marked as assumed is the highest fee of the other stores. Say so when it decides which plan is cheapest.
 
