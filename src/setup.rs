@@ -18,6 +18,8 @@ pub struct Account {
     pub stores: &'static [StoreId],
     /// JavaScript that gives true only when somebody is signed in.
     check: &'static str,
+    /// The cookies that hold the sign-in.
+    session: &'static [&'static str],
 }
 
 /// Treichel and Nicolini fill a cart without an account.
@@ -32,6 +34,7 @@ pub const ACCOUNTS: [Account; 3] = [
             const text = [...document.querySelectorAll('header')].map(header => header.innerText).join(' ')
             return /carrinho/i.test(text) && !/entrar/i.test(text)
         })()",
+        session: &["at", "rt"],
     },
     Account {
         name: "Peruzzo",
@@ -41,6 +44,7 @@ pub const ACCOUNTS: [Account; 3] = [
         // The page with the orders sends a visitor to the login page. The script does not read the page.
         check: "location.host === 'www.compreperuzzo.com.br' && fetch('/pelotas/conta/pedidos')
             .then(answer => answer.ok && !answer.url.includes('/conta/login'))",
+        session: &["token", "refreshToken", "session_http_only"],
     },
     Account {
         name: "Stok Center",
@@ -48,6 +52,7 @@ pub const ACCOUNTS: [Account; 3] = [
         login: "https://www.stokonline.com.br/login",
         stores: &[StoreId::StokCenter],
         check: stok::SIGNED_IN,
+        session: &["cliente-token", "vip-token", "sessao-id"],
     },
 ];
 
@@ -58,6 +63,14 @@ impl Account {
         Ok(browser
             .wait_for(self.check, Duration::from_secs(8))?
             .is_some())
+    }
+
+    /// Copies the sign-in from one Chrome to the other, for example from the user's own Chrome to the one of this tool.
+    /// Returns whether the store accepts it there. The sign-in goes nowhere else.
+    pub fn copy_session(&self, from: &mut Browser, to: &mut Browser) -> Result<bool> {
+        let cookies = from.cookies(self.url, self.session)?;
+        to.set_cookies(cookies)?;
+        self.is_signed_in(to)
     }
 
     /// Shows the login page and waits until the user signed in there. Returns false when the time is over.

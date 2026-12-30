@@ -203,10 +203,22 @@ fn data_folder() -> Result<PathBuf> {
 
 /// Opens a tab in the Chrome window of this tool, or in the Chrome at GROCERIES_CHROME_URL.
 fn open_browser(host: Option<&str>) -> Result<Browser> {
-    match env::var("GROCERIES_CHROME_URL") {
-        Ok(address) if !address.is_empty() => Browser::attach(&address),
-        _ => Browser::open_for(&data_folder()?.join("chrome"), host),
+    match other_chrome() {
+        Some(address) => Browser::attach(&address),
+        None => own_browser(host),
     }
+}
+
+/// A Chrome that is not the one of this tool, for example the user's own.
+fn other_chrome() -> Option<String> {
+    env::var("GROCERIES_CHROME_URL")
+        .ok()
+        .filter(|address| !address.is_empty())
+}
+
+/// The Chrome of this tool. Its profile keeps the sign-ins.
+fn own_browser(host: Option<&str>) -> Result<Browser> {
+    Browser::open_for(&data_folder()?.join("chrome"), host)
 }
 
 fn sync(db: &Db, stores: Vec<StoreId>) -> Result<()> {
@@ -997,6 +1009,19 @@ fn login(db: &Db, store: StoreId, wait: u64) -> Result<()> {
         }
     }
     println!("{}: signed in.", account.name);
+    if other_chrome().is_some() {
+        // The other Chrome can be closed later, so this tool keeps a sign-in of its own.
+        if account.copy_session(&mut browser, &mut own_browser(None)?)? {
+            println!(
+                "This computer keeps the sign-in. The next commands work without the other Chrome."
+            );
+        } else {
+            eprintln!(
+                "{}: the sign-in works only in the other Chrome. Run groceries login {store} without GROCERIES_CHROME_URL",
+                account.name
+            );
+        }
+    }
     read_account(db, account.stores, &mut browser)
 }
 

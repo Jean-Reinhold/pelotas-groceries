@@ -278,6 +278,42 @@ impl Browser {
         Ok(answer["result"]["value"].take())
     }
 
+    /// The cookies with these names that Chrome sends to the address. They can be a sign-in, so never print them.
+    pub fn cookies(&mut self, url: &str, names: &[&str]) -> Result<Vec<Value>> {
+        let mut answer = self.call("Network.getCookies", json!({"urls": [url]}))?;
+        let Value::Array(cookies) = answer["cookies"].take() else {
+            return Ok(Vec::new());
+        };
+        Ok(cookies
+            .into_iter()
+            .filter(|cookie| {
+                cookie["name"]
+                    .as_str()
+                    .is_some_and(|name| names.contains(&name))
+            })
+            .map(|cookie| {
+                // The other fields describe the cookie, and Chrome does not take them back.
+                let mut copy = json!({});
+                for field in [
+                    "name", "value", "domain", "path", "secure", "httpOnly", "sameSite",
+                ] {
+                    if !cookie[field].is_null() {
+                        copy[field] = cookie[field].clone();
+                    }
+                }
+                if cookie["expires"].as_f64().is_some_and(|end| end > 0.0) {
+                    copy["expires"] = cookie["expires"].clone();
+                }
+                copy
+            })
+            .collect())
+    }
+
+    pub fn set_cookies(&mut self, cookies: Vec<Value>) -> Result<()> {
+        self.call("Network.setCookies", json!({"cookies": cookies}))?;
+        Ok(())
+    }
+
     pub fn go(&mut self, url: &str) -> Result<()> {
         self.events.clear();
         let answer = self.call("Page.navigate", json!({"url": url}))?;
