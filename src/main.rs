@@ -65,6 +65,18 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Change the quantity of a line
+    Set {
+        #[arg(required = true, value_name = "LINE:QUANTITY")]
+        lines: Vec<String>,
+    },
+    /// Remove lines from the cart
+    Remove {
+        #[arg(required = true, value_name = "LINE")]
+        lines: Vec<i64>,
+    },
+    /// Remove every line
+    Clear,
 }
 
 /// The stores whose catalogue the tool can download.
@@ -355,6 +367,24 @@ fn run(cli: Cli) -> Result<()> {
             show_cart(&db, false)
         }
         Command::Cart { json } => show_cart(&db, json),
+        Command::Set { lines } => {
+            for line in lines {
+                let (id, quantity) = split_quantity(&line)?;
+                db.set_quantity(
+                    id.parse()
+                        .map_err(|_| Error::input(format!("'{line}' is not LINE:QUANTITY")))?,
+                    quantity,
+                )?;
+            }
+            show_cart(&db, false)
+        }
+        Command::Remove { lines } => {
+            lines
+                .into_iter()
+                .try_for_each(|line| db.remove_line(line))?;
+            show_cart(&db, false)
+        }
+        Command::Clear => db.clear_cart(),
     }
 }
 
