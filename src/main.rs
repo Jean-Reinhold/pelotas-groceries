@@ -864,6 +864,13 @@ fn fill_carts(db: &Db, wait: u64) -> Result<()> {
         }
         thread::sleep(Duration::from_secs(1));
     };
+    // Two runs at once could change each other's products without a message. spec/Cart.tla shows how.
+    let lock = File::create(data_folder()?.join("fill.lock"))?;
+    if lock.try_lock().is_err() {
+        return Err(Error::input(
+            "another groceries fill is running. Wait until it ends",
+        ));
+    }
     let lines = db.lines()?;
     let product = |id: i64, store: StoreId| {
         lines
