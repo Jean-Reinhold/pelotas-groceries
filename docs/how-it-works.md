@@ -60,4 +60,7 @@ The script also checks three weaker designs and expects them to fail, so you can
 ```bash
 cargo test
 cargo test browser -- --ignored   # opens a Chrome window
+scripts/check-private.sh
 ```
+
+The last command fails when any version of a file, or a commit message, can contain an email address, a CPF or a mobile number. GitHub runs it on every push. Run it before a push, because a public repository keeps what you pushed.
