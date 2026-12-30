@@ -69,7 +69,7 @@ pub fn data(db: &Db) -> Result<Value> {
         .iter()
         .map(|s| (s.slug().to_string(), s.name().into()))
         .collect();
-    let empty = comparison.plans.is_empty();
+    let empty = comparison.plans.is_empty() && comparison.incomplete.is_empty();
     let mut data: Value =
         serde_json::from_str(&to_json(&comparison)?).map_err(|e| Error::data(e.to_string()))?;
     data["costs"] = costs.into();
@@ -216,6 +216,8 @@ mod tests {
         db.choose(line, StoreId::Nicolini, Some(&milk), 6, None)
             .unwrap();
         db.choose(line, StoreId::Peruzzo, None, 1, None).unwrap();
+        db.set_delivery(StoreId::Nicolini, &Default::default())
+            .unwrap();
         let data = data(&db).unwrap();
         assert_eq!(
             data["costs"][line.to_string()],

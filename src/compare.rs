@@ -20,8 +20,11 @@ pub struct Comparison {
     pub deliveries: BTreeMap<StoreId, Delivery>,
     /// The stores whose club prices count.
     pub clubs: BTreeSet<StoreId>,
-    /// The best plan first.
+    /// Plans whose delivery fees are all known. The best plan comes first.
     pub plans: Vec<Plan>,
+    /// Plans with an unknown delivery fee. Their total has no delivery for that store, so it is
+    /// too low, and nobody can compare it with the plans above.
+    pub incomplete: Vec<Plan>,
     /// Lines without a decision of the agent. The plans treat the product as missing at that store.
     pub undecided: Vec<Gap>,
     /// Lines whose product the store cannot sell in this quantity, or whose price is unknown.
@@ -122,7 +125,7 @@ impl Comparison {
                     .unwrap_or_else(|| delivery::published(*s))
             })
             .collect();
-        let plans = optimize::compare(&costs, &rules)
+        let (plans, incomplete) = optimize::compare(&costs, &rules)
             .into_iter()
             .map(|plan| {
                 let orders: Vec<Order> = plan
@@ -159,12 +162,13 @@ impl Comparison {
                     proven: plan.proven,
                 }
             })
-            .collect();
+            .partition(|plan: &Plan| plan.delivery_known);
         Comparison {
             lines,
             deliveries,
             clubs,
             plans,
+            incomplete,
             undecided,
             unavailable,
         }
@@ -237,8 +241,8 @@ mod tests {
             line(
                 1,
                 [
-                    choice(Treichel, 1000, None, 2, None),
-                    choice(Nicolini, 5000, None, 1, None),
+                    choice(Treichel, 10000, None, 2, None),
+                    choice(Nicolini, 50000, None, 1, None),
                 ],
             ),
             line(
@@ -250,7 +254,15 @@ mod tests {
             ),
             line(3, [choice(Treichel, 400, None, 1, None)]),
         ];
-        let result = Comparison::new(lines, [(Treichel, fee(990))].into(), BTreeSet::new());
+        let minimum = Delivery {
+            minimum: Money(20000),
+            ..fee(990)
+        };
+        let result = Comparison::new(
+            lines,
+            [(Treichel, minimum), (Nicolini, fee(999))].into(),
+            BTreeSet::new(),
+        );
         let summary: Vec<_> = result
             .plans
             .iter()
@@ -259,7 +271,6 @@ mod tests {
                     p.orders.iter().map(|o| o.store).collect::<Vec<_>>(),
                     p.total.0,
                     p.missing.clone(),
-                    p.delivery_known,
                 )
             })
             .collect();
@@ -268,12 +279,11 @@ mod tests {
             [
                 (
                     vec![Treichel, Nicolini],
-                    2000 + 400 + 990 + 3000,
-                    vec![],
-                    false
+                    20000 + 400 + 990 + 3000 + 999,
+                    vec![]
                 ),
-                (vec![Treichel], 2000 + 9000 + 400 + 990, vec![], true),
-                (vec![Nicolini], 8000, vec![3], false),
+                (vec![Treichel], 20000 + 9000 + 400 + 990, vec![]),
+                (vec![Nicolini], 53000 + 999, vec![3]),
             ]
         );
         assert_eq!(
@@ -290,15 +300,36 @@ mod tests {
                 order.lines[0].price,
                 order.lines[0].total
             ),
-            (2, Money(1000), Money(2000))
+            (2, Money(10000), Money(20000))
         );
+    }
+
+    #[test]
+    fn never_ranks_a_plan_with_an_unknown_delivery_fee() {
+        let lines = vec![line(
+            1,
+            [
+                choice(StoreId::Amazon, 100, None, 1, None),
+                choice(StoreId::Nicolini, 5000, None, 1, None),
+            ],
+        )];
+        let result = Comparison::new(
+            lines,
+            [(StoreId::Nicolini, fee(999))].into(),
+            BTreeSet::new(),
+        );
+        let stores = |plans: &[Plan]| plans.iter().map(|p| p.orders[0].store).collect::<Vec<_>>();
+        assert_eq!(stores(&result.plans), [StoreId::Nicolini]);
+        assert_eq!(stores(&result.incomplete), [StoreId::Amazon]);
+        assert_eq!(result.incomplete[0].orders[0].delivery, None);
     }
 
     #[test]
     fn uses_the_club_price_only_for_members() {
         let lines = vec![line(1, [choice(StoreId::Peruzzo, 398, Some(349), 1, None)])];
         let total = |clubs: BTreeSet<StoreId>| {
-            Comparison::new(lines.clone(), BTreeMap::new(), clubs).plans[0].total
+            Comparison::new(lines.clone(), [(StoreId::Peruzzo, fee(0))].into(), clubs).plans[0]
+                .total
         };
         assert_eq!(total(BTreeSet::new()), Money(398));
         assert_eq!(total([StoreId::Nicolini].into()), Money(398));
@@ -315,7 +346,11 @@ mod tests {
                 choice(StoreId::Treichel, 5000, None, 6, Some(6)),
             ],
         )];
-        let result = Comparison::new(lines, BTreeMap::new(), BTreeSet::new());
+        let result = Comparison::new(
+            lines,
+            [(StoreId::Treichel, fee(990))].into(),
+            BTreeSet::new(),
+        );
         assert_eq!(
             result.unavailable,
             [Gap {

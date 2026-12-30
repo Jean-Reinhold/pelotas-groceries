@@ -576,45 +576,73 @@ fn compare(db: &Db, all: bool, json: bool) -> Result<()> {
         );
         return Ok(());
     }
-    let best = result.plans.first().ok_or_else(|| {
-        Error::input("no store accepts this cart. The orders are below the minimum, or no line has a product yet")
-    })?;
     let alone = |plan: &&Plan| plan.orders.len() == 1;
-    let shown = result.plans.iter().take(if all { usize::MAX } else { 8 });
-    let singles = result
+    let limit = if all { usize::MAX } else { 8 };
+    let shown = result
         .plans
         .iter()
-        .skip(if all { usize::MAX } else { 8 })
-        .filter(alone);
+        .take(limit)
+        .chain(result.plans.iter().skip(limit).filter(alone));
+    let names = |plan: &Plan| {
+        plan.orders
+            .iter()
+            .map(|o| o.store.name())
+            .collect::<Vec<_>>()
+            .join(" + ")
+    };
+    let missing = |plan: &Plan| {
+        let ids: Vec<String> = plan.missing.iter().map(i64::to_string).collect();
+        if ids.is_empty() {
+            "-".into()
+        } else {
+            format!("line {}", ids.join(", "))
+        }
+    };
+    let items = |plan: &Plan| {
+        plan.orders
+            .iter()
+            .map(|o| o.items)
+            .sum::<Money>()
+            .to_string()
+    };
     let mut rows = vec![
         ["STORES", "ITEMS", "DELIVERY", "TOTAL", "MISSING"]
             .map(String::from)
             .to_vec(),
     ];
-    for plan in shown.chain(singles) {
-        let stores: Vec<&str> = plan.orders.iter().map(|o| o.store.name()).collect();
-        let items: Money = plan.orders.iter().map(|o| o.items).sum();
+    for plan in shown {
         let delivery: Money = plan.orders.iter().filter_map(|o| o.delivery).sum();
-        let unknown = if plan.delivery_known { "" } else { " + ?" };
-        let missing = plan
-            .missing
-            .iter()
-            .map(i64::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
         rows.push(vec![
-            stores.join(" + "),
-            items.to_string(),
-            format!("{delivery}{unknown}"),
-            format!("{}{unknown}", plan.total),
-            if missing.is_empty() {
-                "-".into()
-            } else {
-                format!("line {missing}")
-            },
+            names(plan),
+            items(plan),
+            delivery.to_string(),
+            plan.total.to_string(),
+            missing(plan),
         ]);
     }
     println!("{}", table(&rows));
+    let open: Vec<&Plan> = result.incomplete.iter().filter(alone).collect();
+    if !open.is_empty() {
+        println!(
+            "# Unknown delivery fee, so not part of the comparison. Set it with: mercados delivery STORE FEE"
+        );
+        let mut rows = vec![
+            ["STORE", "ITEMS WITHOUT DELIVERY", "MISSING"]
+                .map(String::from)
+                .to_vec(),
+        ];
+        rows.extend(
+            open.into_iter()
+                .map(|plan| vec![names(plan), items(plan), missing(plan)]),
+        );
+        println!("{}", table(&rows));
+    }
+    let Some(best) = result.plans.first() else {
+        println!(
+            "No plan has a known price. The orders are below the minimum, a delivery fee is unknown, or no line has a product yet."
+        );
+        return Ok(());
+    };
     println!(
         "# Best plan: {}{}",
         best.total,
@@ -635,12 +663,18 @@ fn compare(db: &Db, all: bool, json: bool) -> Result<()> {
                 .lines
                 .iter()
                 .find(|l| l.id == item.line)
-                .and_then(|l| l.choices[&order.store].product.as_ref());
+                .map(|l| &l.choices[&order.store]);
+            let name = product
+                .and_then(|c| c.product.as_ref())
+                .map_or("", |p| &p.name);
+            let note = product
+                .and_then(|c| c.note.as_ref())
+                .map_or(String::new(), |n| format!(" (differs: {n})"));
             rows.push(vec![
                 format!("  {} x", item.packs),
                 item.price.to_string(),
                 item.total.to_string(),
-                product.map_or(String::new(), |p| p.name.clone()),
+                format!("{name}{note}"),
             ]);
         }
         print!("{}", table(&rows));
@@ -659,9 +693,6 @@ fn compare(db: &Db, all: bool, json: bool) -> Result<()> {
             "\nNot enough stock or no price: {}",
             gaps(&result.unavailable)
         );
-    }
-    if !best.delivery_known {
-        println!("\n\"?\" means that a delivery fee is unknown. The real total is higher.");
     }
     Ok(())
 }
