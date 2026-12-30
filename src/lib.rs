@@ -16,6 +16,7 @@ pub mod search;
 pub mod settings;
 pub mod site;
 pub mod size;
+pub mod specs;
 pub mod store;
 pub mod table;
 pub mod text;
