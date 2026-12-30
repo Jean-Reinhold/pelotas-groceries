@@ -60,7 +60,7 @@ impl Content {
         let deal = DEAL.is_match(name);
         let counts: Vec<u64> = COUNT
             .captures_iter(name)
-            .filter_map(|c| c.get(1).or(c.get(2)))
+            .filter_map(|c| c.get(1).or(c.get(2)).or(c.get(3)))
             .chain(DEAL_COUNT.captures_iter(name).filter_map(|c| c.get(1)))
             .filter_map(|m| m.as_str().parse().ok())
             .collect();
@@ -119,7 +119,7 @@ static SIZE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static COUNT: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?i)([0-9]+) ?(?:unidades|unidade|unid|un|rolos|rolo|cápsulas|sachês|folhas|pares|fraldas)\b|\bc/? ?([0-9]+)\b",
+        r"(?i)([0-9]+) ?(?:unidades|unidade|unid|un|u|rolos|rolo|rl|cápsulas|sachês|folhas|pares|fraldas)\b|\bc/? ?([0-9]+)\b|\b([0-9]+) ?x ?[0-9]+ ?m\b",
     )
 });
 /// "Leve 12 Pague 11 Rolos", "Lv4 Pg3" and "L12 P11" give the first number.
@@ -175,6 +175,12 @@ mod tests {
             ("Café Cápsula Melitta 53g Contém 10 Unidades", None),
             ("Ventilador Cadence Vtr420 220v", None),
             // Names from Guanabara and Nicolini.
+            ("PAPEL HIG DOBLE FD 30MT 12U", un(12.0)),
+            ("PAPEL HIG DUETTO NEUTRO FD 12X30M", un(12.0)),
+            (
+                "PAPEL HIGIÊNICO DOBLE FOLHA DUPLA NEUTRO C/12 RL 30M",
+                un(12.0),
+            ),
             ("Café Moído Tradicional Melitta Kit 3 Pacotes de 500g", None),
             ("Leite UHT Integral Lider 1 L com 12", None),
             ("KIT DET PO OMO 1,6KG+AMAC COMFORT 500ML", None),
