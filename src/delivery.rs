@@ -243,7 +243,7 @@ mod tests {
     fn picks_the_neighbourhood_at_nicolini() {
         let store = Store(
             r#"{"shipping_rates":[{"shipping_rates":[
-            {"name":"AREAL . Valor entrega","price":"1099","method_id":"flat_rate"},
+            {"name":"BALSA . Valor entrega","price":"1099","method_id":"flat_rate"},
             {"name":"Bairro PORTO. Valor entrega","price":"1199","method_id":"flat_rate"},
             {"name":"TRÊS VENDAS . Valor entrega","price":"999","method_id":"flat_rate"},
             {"name":"Retirar no Supermercado","price":"0","method_id":"local_pickup"}]}]}"#,
@@ -251,7 +251,7 @@ mod tests {
         let fee = |name: &str| nicolini(&store, name, "2538").map(|d| d.fee.0).ok();
         assert_eq!(
             [
-                fee("Areal"),
+                fee("Balsa"),
                 fee("porto"),
                 fee("Tres Vendas"),
                 fee("Bairro Porto")
@@ -261,6 +261,6 @@ mod tests {
         let error = nicolini(&store, "Copacabana", "2538")
             .unwrap_err()
             .to_string();
-        assert!(error.contains("areal, porto, tres vendas"), "{error}");
+        assert!(error.contains("balsa, porto, tres vendas"), "{error}");
     }
 }
