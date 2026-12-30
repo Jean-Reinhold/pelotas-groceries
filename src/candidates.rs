@@ -41,7 +41,7 @@ pub fn find(
     for (store, catalog) in catalogs {
         let list: Vec<Candidate> = catalog
             .search(query)
-            .take(limit)
+            .take(limit * 3)
             .map(|hit| Candidate {
                 kind: if hit.has_all {
                     Match::AllWords
@@ -75,7 +75,9 @@ pub fn find(
         }
     }
     for list in found.values_mut() {
-        list.sort_by_key(|candidate| candidate.kind as u8);
+        // The shop does not sell a product without a live price today, so these come last.
+        list.sort_by_key(|candidate| (candidate.product.price.is_none(), candidate.kind as u8));
+        list.truncate(limit.max(1));
     }
     Ok(found)
 }
