@@ -78,6 +78,7 @@ This waits up to 10 minutes for the approval, and then fills one cart per store 
 
 - Read every message. Tell the user about a new price, another delivery fee, or products from before.
 - If a store fails, the others still work. Correct the choice at that store and let the user approve again.
-- The tool cannot fill the cart of Peruzzo yet. Give the user the list with the links from `groceries cart --json`.
+- The tool cannot fill the cart of Peruzzo yet. The page says so before the approval, and the product names there open the products.
+- If the user approves another plan after a cart was filled, the first cart keeps its products. Tell the user to empty it or to leave it unpaid.
 
 Finish with the total and what the user still has to do in each cart. When the user is done, run `groceries close`.
