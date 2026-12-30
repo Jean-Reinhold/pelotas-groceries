@@ -49,7 +49,7 @@ It asks for your postal code and neighbourhood, lets you sign in to the stores, 
 | Guanabara | Live, in Chrome | You enter it, or the tool assumes one | Yes |
 | Nicolini | Catalogue | Read for your neighbourhood | Yes |
 | Peruzzo | Catalogue | Read for the address of your account | Yes, after you sign in |
-| Stok Center | Catalogue, read in Chrome | You enter it, or the tool assumes one | Not yet |
+| Stok Center | Catalogue, read in Chrome | Read for the address of your account | Yes, after you sign in |
 
 ## Your data
 
