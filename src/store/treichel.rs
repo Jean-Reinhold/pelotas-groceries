@@ -1,8 +1,9 @@
 //! Treichel Delivery, the shop of Atacado Treichel. The shop runs on VTEX.
 
-#![allow(dead_code)] // The catalogue download comes in the next change.
-
+use super::{CatalogSource, Progress};
 use crate::{
+    error::Result,
+    http::Http,
     money::Money,
     product::{Product, StoreId, valid_ean},
     size::{Content, Unit},
@@ -136,6 +137,40 @@ impl Listing {
                 })
             })
             .collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct Department {
+    name: String,
+    url: String,
+}
+
+impl<H: Http> CatalogSource for Treichel<H> {
+    fn catalog(&self, progress: Progress) -> Result<Vec<Product>> {
+        let departments: Vec<Department> = self
+            .http
+            .read(&format!("{HOST}/api/catalog_system/pub/category/tree/1"))?
+            .json()?;
+        let mut products = Vec::new();
+        for department in departments {
+            let slug = department.url.rsplit('/').next().unwrap_or_default();
+            let (mut page, mut last_page) = (1, 1);
+            while page <= last_page {
+                let found: Page = self
+                    .http
+                    .read(&format!(
+                        "{HOST}/api/io/_v/api/intelligent-search/product_search/category-1/{slug}/\
+                         ?query=&count={PAGE_SIZE}&page={page}&locale=pt-BR&hideUnavailableItems=true"
+                    ))?
+                    .json()?;
+                last_page = found.records_filtered.div_ceil(PAGE_SIZE);
+                products.extend(found.products.into_iter().flat_map(Listing::products));
+                page += 1;
+            }
+            progress(&department.name);
+        }
+        Ok(products)
     }
 }
 
