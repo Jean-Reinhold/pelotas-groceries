@@ -45,7 +45,7 @@ const SPECIAL: [&[&str]; 7] = [
         "p gatos",
     ],
     &["organico", "organica"],
-    &["em po", "po"],
+    &["leite em po", "leite po"],
 ];
 
 static METERS: LazyLock<Regex> = LazyLock::new(|| {
@@ -167,6 +167,7 @@ mod tests {
                 "Papel Higiênico Bob Folha Dupla 30 Metros Leve 12 Rolos Pague 11 Rolos",
                 1,
             ),
+            ("café 500g", 1, "CAFE PÓ MELITTA TRADICIONAL VÁCUO 500G", 1),
             (
                 "água sem gás 500ml",
                 6,
@@ -234,6 +235,13 @@ mod tests {
                 "PAPEL HIG FD 12 ROLOS",
                 1,
                 "needs folha tripla",
+            ),
+            (
+                "leite integral 380g",
+                1,
+                "LEITE PO NINHO INTEGRAL 380G",
+                1,
+                "leite em po",
             ),
             (
                 "água sem gás 500ml",
