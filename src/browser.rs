@@ -364,6 +364,18 @@ impl Browser {
         Ok(None)
     }
 
+    /// Checks whether somebody is signed in to the store of this page. CHECK gives true for a customer.
+    /// When it fails, runs RENEW once, which asks the store to renew an old sign-in.
+    pub fn signed_in(&mut self, check: &str, renew: Option<&str>) -> Result<bool> {
+        if let Some(renew) = renew {
+            if self.wait_for(check, Duration::from_secs(3))?.is_some() {
+                return Ok(true);
+            }
+            self.run(renew)?;
+        }
+        Ok(self.wait_for(check, Duration::from_secs(10))?.is_some())
+    }
+
     /// Waits for an answer that the page itself requested since the last `go`. Returns its status and text.
     pub fn response(
         &mut self,

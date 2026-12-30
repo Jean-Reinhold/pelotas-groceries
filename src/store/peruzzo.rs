@@ -14,6 +14,8 @@ use regex::Regex;
 use serde::Deserialize;
 use std::{collections::BTreeSet, sync::LazyLock};
 
+/// Asks the store for a new access token, as its own page does. The access token lasts a day, and the sign-in a month.
+pub const RENEW: &str = "fetch('/api/new-web/session/refresh', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}).then(answer => answer.ok)";
 const HOST: &str = "https://www.compreperuzzo.com.br";
 
 pub struct Peruzzo<H> {

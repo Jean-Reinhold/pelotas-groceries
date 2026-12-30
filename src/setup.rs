@@ -3,7 +3,12 @@
 //! The user signs in on the page of the store, in the Chrome window of this tool. The tool never asks for a
 //! password and never reads who is signed in. It only checks whether somebody is.
 
-use crate::{browser::Browser, error::Result, product::StoreId, store::stok};
+use crate::{
+    browser::Browser,
+    error::Result,
+    product::StoreId,
+    store::{peruzzo, stok},
+};
 use std::{
     io::{BufRead, Write},
     thread,
@@ -18,6 +23,8 @@ pub struct Account {
     pub stores: &'static [StoreId],
     /// JavaScript that gives true only when somebody is signed in.
     check: &'static str,
+    /// JavaScript that renews an old sign-in.
+    renew: Option<&'static str>,
     /// The cookies that hold the sign-in.
     session: &'static [&'static str],
 }
@@ -34,6 +41,7 @@ pub const ACCOUNTS: [Account; 3] = [
             const text = [...document.querySelectorAll('header')].map(header => header.innerText).join(' ')
             return /carrinho/i.test(text) && !/entrar/i.test(text)
         })()",
+        renew: None,
         session: &["at", "rt"],
     },
     Account {
@@ -44,6 +52,7 @@ pub const ACCOUNTS: [Account; 3] = [
         // The page with the orders sends a visitor to the login page. The script does not read the page.
         check: "location.host === 'www.compreperuzzo.com.br' && fetch('/pelotas/conta/pedidos')
             .then(answer => answer.ok && !answer.url.includes('/conta/login'))",
+        renew: Some(peruzzo::RENEW),
         session: &["token", "refreshToken", "session_http_only"],
     },
     Account {
@@ -52,6 +61,7 @@ pub const ACCOUNTS: [Account; 3] = [
         login: "https://www.stokonline.com.br/login",
         stores: &[StoreId::StokCenter],
         check: stok::SIGNED_IN,
+        renew: None,
         session: &["cliente-token", "vip-token", "sessao-id"],
     },
 ];
@@ -60,9 +70,7 @@ impl Account {
     /// Opens the store and checks whether somebody is signed in.
     pub fn is_signed_in(&self, browser: &mut Browser) -> Result<bool> {
         browser.go(self.url)?;
-        Ok(browser
-            .wait_for(self.check, Duration::from_secs(8))?
-            .is_some())
+        browser.signed_in(self.check, self.renew)
     }
 
     /// Copies the sign-in from one Chrome to the other, for example from the user's own Chrome to the one of this tool.

@@ -13,6 +13,7 @@ use crate::{
     product::StoreId,
     store::{
         guanabara::{choose_branch, shop_id},
+        peruzzo::RENEW,
         stok,
     },
 };
@@ -233,16 +234,16 @@ fn peruzzo<T: DeserializeOwned>(browser: &mut Browser, body: &str) -> Result<T> 
 impl<'a> PeruzzoCart<'a> {
     pub fn open(browser: &'a mut Browser) -> Result<Self> {
         browser.go(PERUZZO)?;
-        // The page itself renews an old sign-in while it loads.
         let signed_in = "location.host === 'www.compreperuzzo.com.br' && fetch('/api/new-web/graphql', {method: 'POST',
             headers: {'Content-Type': 'application/json'}, body: JSON.stringify({variables: {storeId: '3'},
             query: 'query Cart($storeId: ID!) { cart(storeId: $storeId) { quantityOfItems } }'})})
             .then(answer => answer.json()).then(answer => !!answer.data?.cart)";
-        match browser.wait_for(signed_in, Duration::from_secs(10))? {
-            Some(_) => Ok(PeruzzoCart { browser }),
-            None => Err(Error::input(
+        if browser.signed_in(signed_in, Some(RENEW))? {
+            Ok(PeruzzoCart { browser })
+        } else {
+            Err(Error::input(
                 "nobody is signed in to Peruzzo. Run: groceries login peruzzo",
-            )),
+            ))
         }
     }
 
@@ -328,11 +329,12 @@ fn stok_shop<T: DeserializeOwned>(browser: &mut Browser, body: &str) -> Result<T
 impl<'a> StokCart<'a> {
     pub fn open(browser: &'a mut Browser) -> Result<Self> {
         browser.go(stok::HOST)?;
-        match browser.wait_for(stok::SIGNED_IN, Duration::from_secs(15))? {
-            Some(_) => Ok(StokCart { browser }),
-            None => Err(Error::input(
+        if browser.signed_in(stok::SIGNED_IN, None)? {
+            Ok(StokCart { browser })
+        } else {
+            Err(Error::input(
                 "nobody is signed in to Stok Center. Run: groceries login stok-center",
-            )),
+            ))
         }
     }
 
