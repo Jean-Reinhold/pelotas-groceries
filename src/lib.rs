@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod error;
 pub mod http;
 pub mod money;
+pub mod optimize;
 pub mod product;
 pub mod search;
 pub mod size;
