@@ -14,6 +14,9 @@ pub struct Delivery {
     /// Orders from this amount have free delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_from: Option<Money>,
+    /// Nobody read this fee. It is the highest fee of the other stores.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assumed: bool,
 }
 
 impl Delivery {
@@ -281,6 +284,7 @@ mod tests {
             fee: Money(fee),
             minimum: Money(minimum),
             free_from: free_from.map(Money),
+            assumed: false,
         }
     }
 

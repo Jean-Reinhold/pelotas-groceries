@@ -81,6 +81,20 @@ pub fn cost(choice: &Choice, clubs: &BTreeSet<StoreId>) -> Option<Money> {
         .map(|price| product.cost(price, choice.packs))
 }
 
+/// Gives every store without a fee the highest known one, so that an assumption never makes a store look cheap.
+fn assume_fees(deliveries: &mut BTreeMap<StoreId, Delivery>) {
+    let Some(fee) = deliveries.values().map(|delivery| delivery.fee).max() else {
+        return;
+    };
+    for store in StoreId::ALL {
+        deliveries.entry(store).or_insert_with(|| Delivery {
+            fee,
+            assumed: true,
+            ..delivery::published(store)
+        });
+    }
+}
+
 impl Comparison {
     pub fn new(
         lines: Vec<Line>,
@@ -195,7 +209,9 @@ impl Comparison {
                 "the cart is empty. Run: groceries add \"leite integral 1l:6\"",
             ));
         }
-        Ok(Comparison::new(lines, db.deliveries()?, db.clubs()?))
+        let mut deliveries = db.deliveries()?;
+        assume_fees(&mut deliveries);
+        Ok(Comparison::new(lines, deliveries, db.clubs()?))
     }
 
     /// The best plan with this number of stores.
@@ -420,5 +436,30 @@ mod tests {
         let both = |p: &Plan| p.orders.iter().filter(|o| o.store != Nicolini).count() == 2;
         assert_eq!(result.plans.len(), 5);
         assert!(!result.plans.iter().any(both));
+    }
+
+    #[test]
+    fn assumes_the_highest_known_fee() {
+        let mut fees = BTreeMap::new();
+        assume_fees(&mut fees);
+        assert!(fees.is_empty());
+        fees = [
+            (StoreId::Treichel, fee(990)),
+            (StoreId::Nicolini, fee(1099)),
+        ]
+        .into();
+        assume_fees(&mut fees);
+        assert_eq!(
+            (
+                fees[&StoreId::Treichel].fee,
+                fees[&StoreId::Treichel].assumed
+            ),
+            (Money(990), false)
+        );
+        let guess = fees[&StoreId::GuanabaraDomPedro];
+        assert_eq!(
+            (guess.fee, guess.minimum, guess.assumed),
+            (Money(1099), Money(5000), true)
+        );
     }
 }

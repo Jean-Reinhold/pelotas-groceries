@@ -169,6 +169,7 @@ mod tests {
             fee: Money(990),
             minimum: Money(20000),
             free_from: None,
+            assumed: false,
         };
         db.set_delivery(StoreId::Treichel, &fee).unwrap();
         assert_eq!(db.deliveries().unwrap(), [(StoreId::Treichel, fee)].into());

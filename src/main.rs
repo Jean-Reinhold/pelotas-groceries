@@ -902,6 +902,7 @@ fn run(cli: Cli) -> Result<()> {
                     fee,
                     minimum,
                     free_from,
+                    assumed: false,
                 },
             )?;
             if let Some(arrives) = arrives {
