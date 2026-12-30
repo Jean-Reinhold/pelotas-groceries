@@ -334,4 +334,25 @@ mod tests {
         );
         assert_eq!(db.catalog(store).unwrap().len(), 2);
     }
+
+    #[test]
+    fn old_live_prices_disappear_and_the_name_stays() {
+        let db = Db::in_memory().unwrap();
+        db.save_live(&mut [
+            product(StoreId::Amazon, "B1", "CAFE"),
+            product(StoreId::Nicolini, "1", "CAFE"),
+        ])
+        .unwrap();
+        let price = |store: StoreId, sku: &str| db.product(store, sku).unwrap().unwrap().price;
+        assert_eq!(price(StoreId::Amazon, "B1"), Some(Money(489)));
+        let old = now() - LIVE_PRICE.as_secs() as i64 - 60;
+        db.lock()
+            .execute(
+                "UPDATE product SET data = json_set(data, '$.read_at', ?)",
+                [old],
+            )
+            .unwrap();
+        assert_eq!(price(StoreId::Amazon, "B1"), None);
+        assert_eq!(price(StoreId::Nicolini, "1"), Some(Money(489)));
+    }
 }
