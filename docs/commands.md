@@ -49,7 +49,7 @@ groceries delivery peruzzo 9.90 --minimum 50 --arrives 2027-01-04T17:00
 groceries club nicolini
 ```
 
-`club` makes the comparison use the member prices of that store.
+`club` makes the comparison use the member prices of that store. Guanabara needs no entry, because it gives its club prices to everybody online.
 
 ## Compare and fill
 

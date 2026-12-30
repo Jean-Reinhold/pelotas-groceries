@@ -32,6 +32,8 @@ Before the tool records a decision, [src/specs.rs](../src/specs.rs) compares the
 
 [src/optimize.rs](../src/optimize.rs) finds the cheapest split for every set of stores. It counts the delivery fee, the minimum order and free delivery from an amount. It goes through the list line by line and keeps only the cheapest way to each set of order amounts, so the result is exact. The tests compare it with brute force on 2,000 random lists.
 
+Club prices count for the clubs that you are in. Many have a limit per customer, so the tool counts the units above it at the normal price. Guanabara gives its club prices to every customer online, also without a sign-in.
+
 When a store does not tell its fee, the tool assumes the highest fee of the other stores and marks it. The real fee can change with the cart. After the tool fills a cart of Treichel, Nicolini or Peruzzo, it reads the fee again and tells you about a difference.
 
 ## The page
