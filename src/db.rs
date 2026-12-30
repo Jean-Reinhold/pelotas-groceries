@@ -145,6 +145,32 @@ impl Db {
         Ok(count)
     }
 
+    /// Adds products that a live search found, or updates them. Keeps a barcode that only the catalogue knows.
+    pub fn save_live(&self, products: &mut [Product]) -> Result<()> {
+        for product in &mut *products {
+            if product.ean.is_none() {
+                product.ean = self
+                    .product(product.store, &product.sku)?
+                    .and_then(|known| known.ean);
+            }
+        }
+        let mut connection = self.lock();
+        let change = connection.transaction()?;
+        for product in products {
+            change.execute(
+                "INSERT OR REPLACE INTO product (store, sku, ean, data) VALUES (?, ?, ?, ?)",
+                params![
+                    product.store.slug(),
+                    product.sku,
+                    product.ean,
+                    to_json(product)?
+                ],
+            )?;
+        }
+        change.commit()?;
+        Ok(())
+    }
+
     pub fn catalog(&self, store: StoreId) -> Result<Vec<Product>> {
         self.products("SELECT data FROM product WHERE store = ?", &[&store.slug()])
     }
