@@ -1,5 +1,6 @@
 //! One adapter per store.
 
+pub mod guanabara;
 pub mod nicolini;
 pub mod peruzzo;
 pub mod treichel;
