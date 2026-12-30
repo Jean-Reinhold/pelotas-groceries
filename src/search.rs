@@ -62,6 +62,76 @@ impl Index {
     }
 }
 #[allow(dead_code)] // Used by the query in the next change.
+/// The words of the index that can stand for one word of the query, with a score up to 1.
+#[derive(Default)]
+struct Matches {
+    words: HashMap<u32, f64>,
+    /// Two neighbours that the query writes as one word: "cocacola" finds "coca cola".
+    pairs: HashMap<(u32, u32), f64>,
+    products: u32,
+}
+
+#[allow(dead_code)]
+impl Index {
+    fn matches(&self, asked: &str) -> Matches {
+        let mut found = Matches::default();
+        let add = |found: &mut Matches, id: u32, score: f64| {
+            found.words.insert(id, score);
+            found.products += self.products_with[id as usize];
+        };
+        if let Some(&id) = self.ids.get(asked) {
+            add(&mut found, id, 1.0);
+        }
+        if !asked.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return found;
+        }
+        let words = || (0u32..).zip(&self.words);
+        if asked.len() >= 4 {
+            for (id, word) in words().filter(|(_, w)| w.len() > asked.len() && w.starts_with(asked))
+            {
+                add(&mut found, id, 0.85);
+            }
+        }
+        if found.products > 0 {
+            return found;
+        }
+        for &(a, b) in &self.pairs {
+            let (first, second) = (&self.words[a as usize], &self.words[b as usize]);
+            if first.len() + second.len() == asked.len()
+                && asked.starts_with(first)
+                && asked.ends_with(second)
+            {
+                found.pairs.insert((a, b), 0.95);
+                found.products += 1;
+            }
+        }
+        if found.products > 0 || asked.len() < 4 {
+            return found;
+        }
+        let limit = match asked.len() {
+            ..6 => 1,
+            6..9 => 2,
+            _ => 3,
+        };
+        for (id, word) in words() {
+            if word.len() < 3 || !word.starts_with(|c: char| c.is_ascii_lowercase()) {
+                continue;
+            }
+            let Some(edits) = distance(asked, word, limit) else {
+                continue;
+            };
+            if edits <= 1 || word.as_bytes()[0] == asked.as_bytes()[0] {
+                add(
+                    &mut found,
+                    id,
+                    1.0 - edits as f64 / word.len().max(asked.len()) as f64,
+                );
+            }
+        }
+        found
+    }
+}
+
 /// The edit distance, with two swapped neighbours as one edit. Returns None above the limit.
 fn distance(a: &str, b: &str, limit: usize) -> Option<usize> {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -107,5 +177,26 @@ mod tests {
         assert_eq!(distance("arros", "arros", 1), Some(0));
         assert_eq!(distance("carne", "karvao", 2), None);
         assert_eq!(distance("leite", "l", 2), None);
+    }
+
+    #[test]
+    fn finds_the_words_that_a_query_word_can_mean() {
+        let index = Index::new([
+            ("Coca Cola", ""),
+            ("Refrigerante Sprite", ""),
+            ("Bergamota", ""),
+        ]);
+        assert_eq!(index.matches("kokakola").pairs.len(), 1);
+        assert_eq!(
+            index
+                .matches("refri")
+                .words
+                .values()
+                .copied()
+                .collect::<Vec<_>>(),
+            [0.85]
+        );
+        assert_eq!(index.matches("begramota").products, 1);
+        assert_eq!(index.matches("sabonete").products, 0);
     }
 }
