@@ -214,7 +214,6 @@ impl Comparison {
         Ok(Comparison::new(lines, deliveries, db.clubs()?))
     }
 
-    /// The best plan with this number of stores.
     /// How many chosen products have a price that is older than a day. Prices often change every day.
     pub fn old_prices(&self, now: i64) -> usize {
         let choices = self.lines.iter().flat_map(|line| line.choices.values());
@@ -222,10 +221,6 @@ impl Comparison {
             .filter(|choice| choice.product.as_ref().is_some_and(|p| p.price.is_some()))
             .filter(|choice| now - choice.read_at > 24 * 3600)
             .count()
-    }
-
-    pub fn best_with(&self, stores: usize) -> Option<&Plan> {
-        self.plans.iter().find(|plan| plan.orders.len() == stores)
     }
 }
 
@@ -334,7 +329,7 @@ mod tests {
                 store: Nicolini
             }]
         );
-        let order = &result.best_with(2).unwrap().orders[0];
+        let order = &result.plans[0].orders[0];
         assert_eq!(
             (
                 order.lines[0].packs,
