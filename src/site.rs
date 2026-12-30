@@ -336,4 +336,30 @@ mod tests {
             ask(port, "POST", "/close", &local, "secret");
         });
     }
+
+    #[test]
+    fn saves_a_fee_and_a_pick() {
+        let db = Db::in_memory().unwrap();
+        let line = db.add_line("leite 1l", 1).unwrap();
+        decide(
+            &db,
+            "/fee",
+            r#"{"store":"guanabara-dom-pedro","fee":"12,90"}"#,
+        )
+        .unwrap();
+        let saved = db.deliveries().unwrap()[&StoreId::GuanabaraDomPedro];
+        assert_eq!((saved.fee, saved.minimum), (Money(1290), Money(5000)));
+        assert!(decide(&db, "/fee", r#"{"store":"peruzzo","fee":"free"}"#).is_err());
+
+        decide(
+            &db,
+            "/pick",
+            &format!(r#"{{"line":{line},"store":"nicolini"}}"#),
+        )
+        .unwrap();
+        assert_eq!(db.lines().unwrap()[0].pick, Some(StoreId::Nicolini));
+        decide(&db, "/pick", &format!(r#"{{"line":{line},"store":null}}"#)).unwrap();
+        assert_eq!(db.lines().unwrap()[0].pick, None);
+        assert!(decide(&db, "/pick", r#"{"line":99,"store":null}"#).is_err());
+    }
 }
