@@ -52,6 +52,17 @@ fn text(element: ElementRef) -> String {
         .join(" ")
 }
 
+/// The text "Limite: 4" below a club price.
+fn club_limit(prices: ElementRef) -> Option<u32> {
+    let text = text(prices);
+    let (_, rest) = text.split_once("Limite:")?;
+    rest.split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+        .filter(|limit| *limit > 0)
+}
+
 fn parse_page(html: &str) -> Page {
     let html = Html::parse_document(html);
     Page {
@@ -78,6 +89,7 @@ fn parse_card(card: ElementRef) -> Option<Product> {
     let link = first(&LINK)?;
     let url = link.attr("href")?;
     let price = money(&PRICE).filter(|price| *price > Money::ZERO)?;
+    let club = money(&CLUB_PRICE).filter(|club| *club > Money::ZERO && *club < price);
     Some(Product {
         category: first(&CATEGORY).map(text).filter(|c| !c.is_empty()),
         // The address of a product ends with its barcode.
@@ -88,7 +100,8 @@ fn parse_card(card: ElementRef) -> Option<Product> {
             .and_then(valid_ean),
         price: Some(price),
         list_price: money(&OLD_PRICE),
-        club_price: money(&CLUB_PRICE).filter(|club| *club > Money::ZERO && *club < price),
+        club_price: club,
+        club_limit: club.and_then(|_| club_limit(card)),
         max_quantity: first(&QUANTITY)
             .and_then(|input| input.attr("max"))
             .and_then(|max| max.parse().ok()),
@@ -124,10 +137,12 @@ fn parse_product(html: &str, known: &Product) -> Result<Option<Product>> {
     let Some(price) = money(&PRICE).filter(|price| *price > Money::ZERO) else {
         return Ok(None);
     };
+    let club = money(&CLUB_PRICE).filter(|club| *club > Money::ZERO && *club < price);
     Ok(Some(Product {
         price: Some(price),
         list_price: money(&OLD_PRICE),
-        club_price: money(&CLUB_PRICE).filter(|club| *club > Money::ZERO && *club < price),
+        club_price: club,
+        club_limit: club.and_then(|_| club_limit(prices)),
         max_quantity: main
             .select(&QUANTITY)
             .next()
@@ -198,7 +213,7 @@ mod tests {
         <p class="name"><a href="https://pelotas.supernicolini.com.br/produto/7891991307321/" class="woocommerce-LoopProduct-link woocommerce-loop-product__link">CERVEJA ANTARCTICA ORIGINAL 473ML</a></p></div>
       <div class="price-wrapper"><span class="price"><del aria-hidden="true"><span class="woocommerce-Price-amount amount"><bdi><span>&#82;&#36;</span>&nbsp;69,90</bdi></span></del>
         <span class="screen-reader-text">O preço original era: R$&nbsp;69,90.</span><ins aria-hidden="true"><span class="woocommerce-Price-amount amount"><bdi><span>&#82;&#36;</span>&nbsp;59,99</bdi></span></ins></span>
-        <div class="hide-for-medium" style="background-image:url(/precoclube5.png?&TIME=75); height:40px;"><div style="margin-left: 80px;"> R$ 57,48 </div></div>
+        <div class="hide-for-medium" style="background-image:url(/precoclube5.png?&TIME=75); height:40px;"><div style="margin-left: 80px;"> R$ 57,48 </div></div><div class="hide-for-medium"> Limite: 48 </div>
         <div class="show-for-small" style="background-image:url(/precoclube6.png); height:40px;"><h6></h6><div> R$ 57,48 </div></div></div>
     </div>
     <div class="product-small col product type-product post-2538 instock">
@@ -241,6 +256,7 @@ mod tests {
             (None, None, None)
         );
         assert_eq!((beer.max_quantity, banana.max_quantity), (None, Some(4)));
+        assert_eq!((beer.club_limit, banana.club_limit), (Some(48), None));
     }
 
     #[test]
@@ -305,8 +321,7 @@ mod tests {
             )
         };
         let known = Product::new(StoreId::Nicolini, "5", "CERVEJA", "");
-        let club =
-            r#"<div style="background-image:url(/precoclube5.png)"><div>R$ 57,00</div></div>"#;
+        let club = r#"<div style="background-image:url(/precoclube5.png)"><div>R$ 57,00</div></div><div>Limite: 4</div>"#;
         let read = parse_product(&page("instock", club), &known)
             .unwrap()
             .unwrap();
@@ -315,8 +330,8 @@ mod tests {
             (Some(Money(5999)), Some(Money(6990)))
         );
         assert_eq!(
-            (read.club_price, read.max_quantity),
-            (Some(Money(5700)), Some(8))
+            (read.club_price, read.club_limit, read.max_quantity),
+            (Some(Money(5700)), Some(4), Some(8))
         );
         assert_eq!(
             parse_product(&page("instock", ""), &known)
