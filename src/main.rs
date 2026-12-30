@@ -31,7 +31,10 @@ use std::{
     fs::{self, File},
     io::{self, IsTerminal, Read, Write},
     net::TcpStream,
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::PathBuf,
     process::{self, ExitCode, Stdio},
     thread,
@@ -832,7 +835,11 @@ fn run_setup(db: &Db, check: bool) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let db = Db::open(&data_folder()?.join("groceries.db"))?;
+    let folder = data_folder()?;
+    fs::create_dir_all(&folder)?;
+    // The folder has the postal code and the sign-in of the user, so nobody else may read it.
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
+    let db = Db::open(&folder.join("groceries.db"))?;
     match cli.command {
         Command::Sync { stores } => sync(&db, stores),
         Command::Stores => stores(&db),
