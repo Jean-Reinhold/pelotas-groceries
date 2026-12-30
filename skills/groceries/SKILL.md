@@ -1,0 +1,80 @@
+---
+name: groceries
+description: "Compare a grocery list across the online supermarkets of Pelotas, Brazil (Treichel, Guanabara, Nicolini, Peruzzo), find the cheapest order or split with delivery, show it on a local page, and fill the carts that the user approves. Use when the user asks for groceries, a meal, a party or household supplies in Pelotas, or names one of these stores. Never places an order."
+---
+
+# Groceries
+
+The user talks to you. You run the `groceries` command, choose the right products, and show the comparison on a local page. The user approves a plan on that page and pays on the website of each store.
+
+## Rules
+
+- Never place an order. Do not open a checkout step, choose a delivery time or enter payment data.
+- Never ask for a password, and never sign in for the user. For a sign-in, ask the user to run `groceries setup` in their own terminal.
+- Never put the address, the postal code or an account of the user into a file of a repository.
+- Fill only a plan that the user approved on the page.
+- A smaller, thinner or different product is not a saving. Compare equal products only.
+
+## 1. Check the setup
+
+```bash
+groceries stores
+groceries setup --check
+```
+
+- If a catalogue is missing or older than 7 days, run `groceries sync`. All stores take about six minutes, so run it in the background.
+- If the delivery area is missing, ask the user to run `groceries setup`.
+
+## 2. Write the list
+
+Turn the request into products. Ask a question only when the answer changes the list, for example the number of people or a budget. The stores use Portuguese names, so write the name in Portuguese and add a label in the language of the user:
+
+```bash
+groceries add "leite integral 1l:12=Whole milk, 1 L" "arroz branco 5kg:2=White rice, 5 kg"
+```
+
+Put every detail that matters into the name: size, ply, meters per roll, fat, lactose. The tool compares these details with each product.
+
+## 3. Choose a product at every store
+
+```bash
+groceries find --limit 6 "leite integral 1l" "arroz branco 5kg"
+groceries choose 1 treichel:12921 nicolini:1003923 peruzzo:15938 guanabara-dom-pedro:2827046 guanabara-d-almeida:none
+```
+
+`find` returns more than you need. You make the decision:
+
+- `MATCH` is `all` when the name has every word, `barcode` when the barcode equals that of such a product, and `some` for a partial match. Stores shorten names, so a `some` can be the right product: `PAPEL HIG DOBLE FD 30MT 12U` is 2-ply toilet paper with 12 rolls of 30 m.
+- `COMPARE` is the price per kilogram, liter or piece.
+- Guanabara shows prices only in a browser, so `find` opens a Chrome window. A product without a price is not on sale today.
+- Decide for every store. Use `none` when a store has nothing equal.
+- When the packs differ, set their number: `nicolini:2560x2`.
+
+`choose` refuses a product that differs from the line and says why. Choose another product, or ask the user. Only when the user accepts the difference, add `--accept "the reason"`. The page shows the reason.
+
+If a shop refuses the request, stop. Do not retry in a loop.
+
+## 4. Compare and show the page
+
+```bash
+groceries compare
+groceries open
+```
+
+Tell the user the best plan in one or two sentences, and that the page is open. On the page, the user can buy an item at another store, correct a delivery fee or time, and approve a plan. The page shows each later change of the list.
+
+A fee marked as assumed is the highest fee of the other stores. Say so when it decides which plan is cheapest.
+
+## 5. Fill the carts
+
+```bash
+groceries fill --wait 10
+```
+
+This waits up to 10 minutes for the approval, and then fills one cart per store in the Chrome window. It keeps products that were in a cart before.
+
+- Read every message. Tell the user about a new price, another delivery fee, or products from before.
+- If a store fails, the others still work. Correct the choice at that store and let the user approve again.
+- The tool cannot fill the cart of Peruzzo yet. Give the user the list with the links from `groceries cart --json`.
+
+Finish with the total and what the user still has to do in each cart. When the user is done, run `groceries close`.
