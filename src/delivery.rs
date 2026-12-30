@@ -223,6 +223,36 @@ pub fn peruzzo(answer: &Value, items: Option<Money>) -> Result<Delivery> {
         .ok_or_else(|| Error::data("Peruzzo does not deliver to the address of the account"))
 }
 
+/// Reads the fee of Stok Center for the address of the account, and the end of the first delivery window.
+pub fn stok(services: &Value) -> Result<(Delivery, Option<String>)> {
+    #[derive(Deserialize)]
+    struct Service {
+        frete: f64,
+        retirada_loja: bool,
+        /// Only the staff of the store can choose these, for example to collect a return.
+        exclusivo_televendas: bool,
+        data_entrega: Option<String>,
+    }
+    let services: Vec<Service> = serde_json::from_value(services.clone())
+        .map_err(|e| Error::data(format!("cannot read the delivery fee of Stok Center: {e}")))?;
+    let service = services
+        .into_iter()
+        .filter(|service| !service.retirada_loja && !service.exclusivo_televendas)
+        .min_by_key(|service| Money::from_reais(service.frete))
+        .ok_or_else(|| Error::data("Stok Center does not deliver to the address of the account"))?;
+    // "2026-12-31 15:00:00" becomes "2026-12-31T15:00".
+    let first = service
+        .data_entrega
+        .and_then(|end| Some(end.get(..16)?.replace(' ', "T")));
+    Ok((
+        Delivery {
+            fee: Money::from_reais(service.frete),
+            ..published(StoreId::StokCenter)
+        },
+        first,
+    ))
+}
+
 /// "Bairro PORTO. Valor entrega" gives "porto".
 fn area(name: &str) -> String {
     let name = name
@@ -318,6 +348,20 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("balsa, porto, tres vendas"), "{error}");
+    }
+
+    #[test]
+    fn reads_the_delivery_of_stok_center_and_not_the_pickup() {
+        let service = |fee: f64, pickup: bool, staff: bool, end: &str| json!({"frete": fee, "retirada_loja": pickup, "exclusivo_televendas": staff, "data_entrega": end});
+        let pickup = service(0.0, true, false, "2026-12-31 12:00:00");
+        let returns = service(0.0, false, true, "2027-01-02 12:00:00");
+        let delivery = service(17.9, false, false, "2026-12-31 15:00:00");
+        let (rule, first) = stok(&json!([pickup, delivery, returns])).unwrap();
+        assert_eq!(
+            (rule.fee, first.as_deref()),
+            (Money(1790), Some("2026-12-31T15:00"))
+        );
+        assert!(stok(&json!([pickup, returns])).is_err());
     }
 
     #[test]
