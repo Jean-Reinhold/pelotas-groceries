@@ -402,7 +402,7 @@ fn show_cart(db: &Db, json: bool) -> Result<()> {
             let price = choice
                 .product
                 .as_ref()
-                .and_then(|p| p.price)
+                .and_then(|p| p.price.map(|price| p.cost(price, 1)))
                 .map_or("-".into(), |p| p.to_string());
             let name = choice
                 .product
