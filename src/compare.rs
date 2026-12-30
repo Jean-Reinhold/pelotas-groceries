@@ -178,7 +178,7 @@ impl Comparison {
         let lines = db.lines()?;
         if lines.is_empty() {
             return Err(Error::input(
-                "the cart is empty. Run: mercados add \"leite integral 1l:6\"",
+                "the cart is empty. Run: groceries add \"leite integral 1l:6\"",
             ));
         }
         Ok(Comparison::new(lines, db.deliveries()?, db.clubs()?))

@@ -50,7 +50,7 @@ fn header(name: &str, value: &str) -> Header {
 pub fn data(db: &Db) -> Result<Value> {
     let comparison = match Comparison::load(db) {
         Ok(comparison) => comparison,
-        Err(Error::Input(_)) => return Ok(json!({"message": "O carrinho está vazio."})),
+        Err(Error::Input(_)) => return Ok(json!({"message": "Your list is empty."})),
         Err(error) => return Err(error),
     };
     let costs: Map<String, Value> = comparison
@@ -81,7 +81,7 @@ pub fn data(db: &Db) -> Result<Value> {
     );
     data["fills"] = json!(db.fills()?);
     if empty {
-        data["message"] = "Nenhum mercado aceita este carrinho ainda. Faltam produtos, ou o pedido está abaixo do mínimo.".into();
+        data["message"] = "No store accepts this list yet. Products are missing, or the order is below the minimum.".into();
     }
     Ok(data)
 }
@@ -232,7 +232,7 @@ mod tests {
             for path in ["/", "/app.js", "/style.css", "/data"] {
                 assert_eq!(ask(port, "GET", path, &local, "").0, 200, "{path}");
             }
-            assert!(ask(port, "GET", "/data", &local, "").1.contains("vazio"));
+            assert!(ask(port, "GET", "/data", &local, "").1.contains("empty"));
             assert_eq!(ask(port, "GET", "/../Cargo.toml", &local, "").0, 404);
             assert_eq!(ask(port, "GET", "/data", "evil.example", "").0, 403);
             assert_eq!(ask(port, "POST", "/close", &local, "guess").0, 403);

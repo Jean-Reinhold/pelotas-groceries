@@ -119,7 +119,7 @@ impl Db {
         let version: usize = change.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > VERSIONS.len() {
             return Err(Error::input(
-                "a newer version of mercados wrote the database. Update mercados",
+                "a newer version of groceries wrote the database. Update groceries",
             ));
         }
         for step in &VERSIONS[version..] {
@@ -304,8 +304,8 @@ mod tests {
 
     #[test]
     fn opens_an_existing_database_again() {
-        let folder = std::env::temp_dir().join(format!("mercados-db-{}", std::process::id()));
-        let path = folder.join("mercados.db");
+        let folder = std::env::temp_dir().join(format!("groceries-db-{}", std::process::id()));
+        let path = folder.join("groceries.db");
         Db::open(&path)
             .unwrap()
             .save_catalog(StoreId::Peruzzo, &[product(StoreId::Peruzzo, "1", "LEITE")])

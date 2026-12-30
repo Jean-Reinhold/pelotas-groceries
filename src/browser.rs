@@ -41,12 +41,12 @@ fn find_chrome() -> Result<PathBuf> {
         "/usr/bin/chromium-browser",
         "/snap/bin/chromium",
     ];
-    std::env::var_os("MERCADOS_CHROME")
+    std::env::var_os("GROCERIES_CHROME")
         .map(PathBuf::from)
         .or_else(|| NAMES.iter().map(PathBuf::from).find(|path| path.exists()))
         .ok_or_else(|| {
             Error::input(
-                "Guanabara needs Google Chrome. Install it, or set MERCADOS_CHROME to its path",
+                "Guanabara needs Google Chrome. Install it, or set GROCERIES_CHROME to its path",
             )
         })
 }
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     #[ignore = "opens a Chrome window"]
     fn runs_a_script_and_reads_an_answer() {
-        let profile = std::env::temp_dir().join(format!("mercados-chrome-{}", std::process::id()));
+        let profile = std::env::temp_dir().join(format!("groceries-chrome-{}", std::process::id()));
         let mut browser = Browser::open(&profile).unwrap();
         assert_eq!(browser.run("Promise.resolve(6 * 7)").unwrap(), 42);
         assert!(

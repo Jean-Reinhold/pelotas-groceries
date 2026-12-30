@@ -1,7 +1,7 @@
-//! The `mercados` command.
+//! The `groceries` command.
 
 use clap::{Parser, Subcommand};
-use mercados::{
+use groceries::{
     browser::Browser,
     candidates::{self, Match},
     catalog::Catalog,
@@ -161,7 +161,7 @@ fn data_folder() -> Result<PathBuf> {
     env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| env::home_dir().map(|home| home.join(".local/share")))
-        .map(|data| data.join("mercados"))
+        .map(|data| data.join("groceries"))
         .ok_or_else(|| Error::input("cannot find your home folder. Set XDG_DATA_HOME"))
 }
 
@@ -428,12 +428,12 @@ fn choose(db: &Db, id: i64, choices: &[String], accept: Option<&str>) -> Result<
         };
         let product = db.product(store, sku)?.ok_or_else(|| {
             Error::input(format!(
-                "{store} has no product {sku} in the database. Run: mercados find"
+                "{store} has no product {sku} in the database. Run: groceries find"
             ))
         })?;
         if product.price.is_none() {
             return Err(Error::input(format!(
-                "no price for {store} {sku} yet. Run mercados find without --offline"
+                "no price for {store} {sku} yet. Run groceries find without --offline"
             )));
         }
         parsed.push((store, Some(product), packs));
@@ -476,7 +476,7 @@ fn sample(db: &Db, store: StoreId) -> Result<Product> {
         .max_by_key(|p| p.max_quantity.unwrap_or(u32::MAX));
     best.ok_or_else(|| {
         Error::input(format!(
-            "no catalogue for {store}. Run: mercados sync {}",
+            "no catalogue for {store}. Run: groceries sync {}",
             store.slug()
         ))
     })
@@ -602,7 +602,7 @@ fn compare(db: &Db, all: bool, json: bool) -> Result<()> {
     let open: Vec<&Plan> = result.incomplete.iter().filter(alone).collect();
     if !open.is_empty() {
         println!(
-            "# Unknown delivery fee, so not part of the comparison. Set it with: mercados delivery STORE FEE"
+            "# Unknown delivery fee, so not part of the comparison. Set it with: groceries delivery STORE FEE"
         );
         let mut rows = vec![
             ["STORE", "ITEMS WITHOUT DELIVERY", "MISSING"]
@@ -739,7 +739,7 @@ fn open_site() -> Result<()> {
                     .is_ok_and(|s| s.success())
             });
             if !opened {
-                eprintln!("mercados: could not open a browser. Open the address above");
+                eprintln!("groceries: could not open a browser. Open the address above");
             }
             return Ok(());
         }
@@ -764,7 +764,7 @@ fn close_site() -> Result<bool> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let db = Db::open(&data_folder()?.join("mercados.db"))?;
+    let db = Db::open(&data_folder()?.join("groceries.db"))?;
     match cli.command {
         Command::Sync { stores } => sync(&db, stores),
         Command::Stores => stores(&db),
@@ -846,7 +846,7 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("mercados: {error}");
+            eprintln!("groceries: {error}");
             ExitCode::FAILURE
         }
     }
