@@ -223,6 +223,84 @@ pub fn peruzzo(answer: &Value, items: Option<Money>) -> Result<Delivery> {
         .ok_or_else(|| Error::data("Peruzzo does not deliver to the address of the account"))
 }
 
+/// Reads the fee of a Guanabara branch for the address of the account, and the end of the first free delivery window.
+/// AREA is null when the branch does not deliver there. DAYS lists the windows of each day.
+pub fn guanabara(
+    branch: StoreId,
+    area: &Value,
+    days: &Value,
+) -> Result<(Delivery, Option<String>)> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Area {
+        price: f64,
+        min_free_delivery_per_area: Option<Free>,
+        /// A toll or a ferry costs extra.
+        delivery_fee_per_area: Option<Extra>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Free {
+        active: bool,
+        min_order_value_free_delivery: Option<f64>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Extra {
+        active: bool,
+        delivery_fee: Option<f64>,
+    }
+    #[derive(Deserialize)]
+    struct Day {
+        date: String,
+        schedules: Vec<Window>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Window {
+        end_time: String,
+        disabled: bool,
+    }
+    let unreadable = |e: serde_json::Error| {
+        Error::data(format!("cannot read the delivery fee of Guanabara: {e}"))
+    };
+    let area: Option<Area> = serde_json::from_value(area.clone()).map_err(unreadable)?;
+    let area = area.ok_or_else(|| {
+        Error::data(format!(
+            "{branch} does not deliver to the address of the account"
+        ))
+    })?;
+    let days: Vec<Day> = serde_json::from_value(days.clone()).map_err(unreadable)?;
+    let extra = area
+        .delivery_fee_per_area
+        .filter(|extra| extra.active)
+        .and_then(|extra| extra.delivery_fee);
+    let free = area
+        .min_free_delivery_per_area
+        .filter(|free| free.active)
+        .and_then(|free| free.min_order_value_free_delivery);
+    let first = days
+        .iter()
+        .flat_map(|day| day.schedules.iter().map(move |window| (day, window)))
+        .filter(|(_, window)| !window.disabled)
+        .filter_map(|(day, window)| {
+            Some(format!(
+                "{}T{}",
+                day.date.get(..10)?,
+                window.end_time.get(..5)?
+            ))
+        })
+        .min();
+    Ok((
+        Delivery {
+            fee: Money::from_reais(area.price + extra.unwrap_or(0.0)),
+            free_from: free.map(Money::from_reais),
+            ..published(branch)
+        },
+        first,
+    ))
+}
+
 /// Reads the fee of Stok Center for the address of the account, and the end of the first delivery window.
 pub fn stok(services: &Value) -> Result<(Delivery, Option<String>)> {
     #[derive(Deserialize)]
@@ -348,6 +426,31 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("balsa, porto, tres vendas"), "{error}");
+    }
+
+    #[test]
+    fn reads_the_fee_and_the_first_free_window_of_guanabara() {
+        let area = |free: bool, extra: bool| {
+            json!({"price": 9.9, "minFreeDeliveryPerArea": {"active": free, "minOrderValueFreeDelivery": 400},
+                "deliveryFeePerArea": {"active": extra, "deliveryFee": 20}})
+        };
+        let days = json!([
+            {"date": "2026-12-30", "schedules": [{"endTime": "20:00", "disabled": true}]},
+            {"date": "2026-12-31", "schedules": [{"endTime": "13:00", "disabled": true}, {"endTime": "15:00", "disabled": false}]},
+            {"date": "2027-01-02", "schedules": []}
+        ]);
+        let read = |area: &Value, days: &Value| guanabara(StoreId::GuanabaraDAlmeida, area, days);
+        let (rule, first) = read(&area(false, false), &days).unwrap();
+        assert_eq!(
+            (rule.fee, rule.minimum, rule.free_from, first.as_deref()),
+            (Money(990), Money(5000), None, Some("2026-12-31T15:00"))
+        );
+        let (rule, first) = read(&area(true, true), &json!([])).unwrap();
+        assert_eq!(
+            (rule.fee, rule.free_from, first),
+            (Money(2990), Some(Money(40000)), None)
+        );
+        assert!(read(&Value::Null, &days).is_err());
     }
 
     #[test]
