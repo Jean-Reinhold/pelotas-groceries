@@ -174,4 +174,38 @@ mod tests {
         assert!(db.set_quantity(7, 1).is_err());
         assert!(db.remove_line(7).is_err());
     }
+
+    #[test]
+    fn keeps_one_choice_per_line_and_store() {
+        let db = Db::in_memory().unwrap();
+        let line = db.add_line("café 1kg", 1).unwrap();
+        let coffee = Product::new(StoreId::Nicolini, "5", "CAFE MELITTA 500G", "");
+        assert!(db.choose(99, StoreId::Nicolini, Some(&coffee), 2).is_err());
+        assert!(
+            db.choose(line, StoreId::Nicolini, Some(&coffee), 0)
+                .is_err()
+        );
+        db.choose(line, StoreId::Nicolini, None, 1).unwrap();
+        db.choose(line, StoreId::Nicolini, Some(&coffee), 2)
+            .unwrap();
+        db.choose(line, StoreId::Peruzzo, None, 1).unwrap();
+
+        let choices = &db.lines().unwrap()[0].choices;
+        assert_eq!(
+            (
+                choices[&StoreId::Nicolini].packs,
+                choices[&StoreId::Nicolini].product.as_ref()
+            ),
+            (2, Some(&coffee))
+        );
+        assert_eq!(choices[&StoreId::Peruzzo].product, None);
+        assert!(!choices.contains_key(&StoreId::Treichel));
+
+        db.remove_line(line).unwrap();
+        let left: i64 = db
+            .lock()
+            .query_row("SELECT count(*) FROM choice", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
 }
