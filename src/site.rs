@@ -103,6 +103,15 @@ fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
         store: Option<StoreId>,
     }
     #[derive(Deserialize)]
+    struct Quantity {
+        line: i64,
+        quantity: u32,
+    }
+    #[derive(Deserialize)]
+    struct Remove {
+        line: i64,
+    }
+    #[derive(Deserialize)]
     struct Change {
         store: StoreId,
         fee: String,
@@ -122,6 +131,11 @@ fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
             let pick: Pick = read(text)?;
             db.pick(pick.line, pick.store)
         }
+        "/quantity" => {
+            let wanted: Quantity = read(text)?;
+            db.set_quantity(wanted.line, wanted.quantity)
+        }
+        "/remove" => db.remove_line(read::<Remove>(text)?.line),
         "/delivery" => {
             let wanted: Change = read(text)?;
             let fee = Money::parse(&wanted.fee)
@@ -210,7 +224,7 @@ impl Site {
         } else if method == Method::Post
             && matches!(
                 path.as_str(),
-                "/approve" | "/revoke" | "/pick" | "/delivery"
+                "/approve" | "/revoke" | "/pick" | "/delivery" | "/quantity" | "/remove"
             )
         {
             // A form of another website cannot send this origin together with JSON.
@@ -376,5 +390,25 @@ mod tests {
         decide(&db, "/pick", &format!(r#"{{"line":{line},"store":null}}"#)).unwrap();
         assert_eq!(db.lines().unwrap()[0].pick, None);
         assert!(decide(&db, "/pick", r#"{"line":99,"store":null}"#).is_err());
+    }
+
+    #[test]
+    fn changes_a_quantity_and_removes_a_line() {
+        let db = Db::in_memory().unwrap();
+        let line = db.add_line("leite 1l", 1).unwrap();
+        let send = |path: &str, quantity: i64| {
+            decide(
+                &db,
+                path,
+                &json!({"line": line, "quantity": quantity}).to_string(),
+            )
+        };
+        send("/quantity", 6).unwrap();
+        assert!(send("/quantity", 0).is_err());
+        assert!(send("/quantity", -1).is_err());
+        assert_eq!(db.lines().unwrap()[0].quantity, 6);
+        send("/remove", 0).unwrap();
+        assert!(send("/remove", 0).is_err());
+        assert!(db.lines().unwrap().is_empty());
     }
 }
