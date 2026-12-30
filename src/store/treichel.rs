@@ -1,6 +1,6 @@
 //! Treichel Delivery, the shop of Atacado Treichel. The shop runs on VTEX.
 
-use super::{CatalogSource, Progress};
+use super::{CatalogSource, Progress, SingleSource};
 use crate::{
     error::Result,
     http::Http,
@@ -174,6 +174,20 @@ impl<H: Http> CatalogSource for Treichel<H> {
     }
 }
 
+impl<H: Http> SingleSource for Treichel<H> {
+    fn read(&mut self, known: &Product) -> Result<Option<Product>> {
+        let found: Vec<Listing> = self
+            .http
+            .read(&format!(
+                "{HOST}/api/catalog_system/pub/products/search?fq=skuId:{}",
+                known.sku
+            ))?
+            .json()?;
+        let mut products = found.into_iter().flat_map(Listing::products);
+        Ok(products.find(|product| product.sku == known.sku))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +248,27 @@ mod tests {
     fn drops_products_that_the_store_cannot_sell() {
         assert!(listing(&item("Leite 1l", "un", 1.0, 5.0, 0)).is_empty());
         assert!(listing(&item("Leite 1l", "un", 1.0, 0.0, 9)).is_empty());
+    }
+
+    #[test]
+    fn reads_one_product_again() {
+        struct Shop(&'static str);
+        impl Http for Shop {
+            fn send(&self, request: &crate::http::Request) -> Result<crate::http::Response> {
+                assert!(request.url.ends_with("fq=skuId:12921"));
+                Ok(crate::http::Response {
+                    status: 206,
+                    headers: vec![],
+                    body: self.0.into(),
+                })
+            }
+        }
+        let known = Product::new(StoreId::Treichel, "12921", "Leite", "");
+        let read = |body| Treichel { http: Shop(body) }.read(&known).unwrap();
+        let milk = r#"[{"productName":"Leite Uht Tirol Integral 1l","brand":"Tirol","link":"https://delivery.atacadotreichel.com.br/leite/p",
+            "categories":["/Frios/Leites/"],"items":[{"itemId":"12921","measurementUnit":"un","unitMultiplier":1.0,
+            "sellers":[{"commertialOffer":{"Price":4.79,"ListPrice":4.79,"FullSellingPrice":4.79,"AvailableQuantity":99999,"IsAvailable":true}}]}]}]"#;
+        assert_eq!(read(milk).unwrap().price, Some(Money(479)));
+        assert_eq!(read("[]"), None);
     }
 }

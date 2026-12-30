@@ -20,6 +20,12 @@ pub trait LiveSource {
     fn search(&mut self, query: &str) -> Result<Vec<Product>>;
 }
 
+/// A store that gives the present price of one known product.
+pub trait SingleSource {
+    /// None means that the store does not sell the product now.
+    fn read(&mut self, known: &Product) -> Result<Option<Product>>;
+}
+
 /// Encodes text for one part of a web address.
 pub(crate) fn url_part(text: &str) -> String {
     text.bytes()
