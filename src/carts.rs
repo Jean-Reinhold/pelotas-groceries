@@ -1,0 +1,338 @@
+//! The carts of the stores in the Chrome window of this tool.
+//!
+//! These scripts call only the cart. No script here opens a checkout step or sends an address.
+
+use crate::{
+    browser::Browser,
+    delivery,
+    error::{Error, Result},
+    fill::{Cart, Held, HeldItems, Item},
+    http::Http,
+    money::Money,
+    product::StoreId,
+    store::guanabara::{choose_branch, shop_id},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+#[derive(Deserialize)]
+struct Row {
+    sku: String,
+    amount: i64,
+    total: Money,
+}
+
+/// Adds up the lines of a cart. A store can keep one product in two lines.
+fn held(rows: Vec<Row>) -> HeldItems {
+    let mut cart = HeldItems::new();
+    for row in rows {
+        let entry: &mut Held = cart.entry(row.sku).or_default();
+        entry.amount += row.amount;
+        entry.total += row.total;
+    }
+    cart
+}
+
+/// Runs the body of an async function in the page. An error of the store becomes a message for the user.
+fn ask<T: DeserializeOwned>(browser: &mut Browser, body: &str) -> Result<T> {
+    let mut answer = browser.run(&format!(
+        "(async () => {{
+            const json = async (url, options) => {{
+                const answer = await fetch(url, options), data = await answer.json()
+                if (!answer.ok) throw Error(String(data.message ?? data.error?.message ?? 'HTTP ' + answer.status).replace(/<[^>]*>/g, ''))
+                return data
+            }}
+            try {{ return {{ok: await (async () => {{ {body} }})()}} }} catch (error) {{ return {{error: String(error.message)}} }}
+        }})()"
+    ))?;
+    if let Some(error) = answer["error"].as_str() {
+        return Err(Error::data(error));
+    }
+    serde_json::from_value(answer["ok"].take())
+        .map_err(|e| Error::data(format!("cannot read the cart: {e}")))
+}
+
+fn ready(browser: &mut Browser, script: &str, store: &str) -> Result<()> {
+    match browser.wait_for(script, PATIENCE)? {
+        Some(_) => Ok(()),
+        None => Err(Error::data(format!(
+            "the cart page of {store} did not load"
+        ))),
+    }
+}
+
+/// Treichel runs on VTEX. Its store has no conditional write. Adding names a SKU and keeps the larger quantity.
+/// Lowering names a line number, so it reads the cart just before. `fill` then compares the whole cart.
+pub struct TreichelCart<'a, H> {
+    browser: &'a mut Browser,
+    http: H,
+    cep: Option<String>,
+}
+
+const TREICHEL_CART: &str = "https://delivery.atacadotreichel.com.br/checkout/#/cart";
+
+impl<'a, H: Http> TreichelCart<'a, H> {
+    pub fn open(browser: &'a mut Browser, http: H, cep: Option<String>) -> Result<Self> {
+        browser.go(TREICHEL_CART)?;
+        ready(browser, "!!window.vtexjs?.checkout?.orderForm", "Treichel")?;
+        Ok(TreichelCart { browser, http, cep })
+    }
+}
+
+impl<H: Http> Cart for TreichelCart<'_, H> {
+    fn read(&mut self) -> Result<HeldItems> {
+        let rows = ask(
+            self.browser,
+            "const form = await json('/api/checkout/pub/orderForm')
+            return form.items.filter(item => !item.isGift).map(item => ({sku: item.id, amount: item.quantity * 1000,
+                total: Math.round(item.priceDefinition?.total ?? item.sellingPrice * item.quantity)}))",
+        )?;
+        Ok(held(rows))
+    }
+
+    fn change(&mut self, item: &Item, have: i64) -> Result<()> {
+        let (sku, want) = (json!(item.product.sku), item.packs);
+        let raise = have < self.amount(item);
+        ask::<bool>(
+            self.browser,
+            &format!(
+                "const form = await json('/api/checkout/pub/orderForm')
+                const lines = form.items.map((item, index) => ({{...item, index}})).filter(item => item.id === {sku} && !item.isGift)
+                if (lines.length > 1) throw Error('the cart has this product twice. Correct it on the website')
+                const send = (action, change) => json('/api/checkout/pub/orderForm/' + form.orderFormId + action, {{
+                    method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify({{orderItems: [change]}})}})
+                if ({raise}) await send('/items', {{id: {sku}, quantity: {want}, seller: '1'}})
+                else if (lines.length) await send('/items/update', {{index: lines[0].index, quantity: {want}}})
+                return true"
+            ),
+        )?;
+        Ok(())
+    }
+
+    fn fee(&mut self, items: &[Item]) -> Result<Option<Money>> {
+        let Some(cep) = &self.cep else {
+            return Ok(None);
+        };
+        let items: Vec<(&str, u32)> = items
+            .iter()
+            .map(|item| (item.product.sku.as_str(), item.packs))
+            .collect();
+        Ok(Some(delivery::treichel(&self.http, cep, &items)?.0.fee))
+    }
+
+    fn show(&mut self) -> Result<()> {
+        self.browser.reload()
+    }
+}
+
+/// Nicolini runs on WooCommerce.
+pub struct NicoliniCart<'a> {
+    browser: &'a mut Browser,
+    neighbourhood: Option<String>,
+}
+
+const NICOLINI_API: &str = "/wp-json/wc/store/v1/cart";
+
+impl<'a> NicoliniCart<'a> {
+    pub fn open(browser: &'a mut Browser, neighbourhood: Option<String>) -> Result<Self> {
+        browser.go("https://pelotas.supernicolini.com.br/carrinho/")?;
+        ready(
+            browser,
+            "location.host === 'pelotas.supernicolini.com.br' && document.readyState === 'complete'",
+            "Nicolini",
+        )?;
+        Ok(NicoliniCart {
+            browser,
+            neighbourhood,
+        })
+    }
+}
+
+impl Cart for NicoliniCart<'_> {
+    fn read(&mut self) -> Result<HeldItems> {
+        let rows = ask(
+            self.browser,
+            &format!(
+                "const cart = await json('{NICOLINI_API}')
+                return cart.items.map(item => ({{sku: String(item.id), amount: item.quantity * 1000,
+                    total: Number(item.totals.line_total) + Number(item.totals.line_total_tax)}}))"
+            ),
+        )?;
+        Ok(held(rows))
+    }
+
+    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
+        let (sku, want) = (json!(item.product.sku), item.packs);
+        ask::<bool>(
+            self.browser,
+            &format!(
+                "const answer = await fetch('{NICOLINI_API}'), cart = await answer.json()
+                const line = cart.items.find(item => String(item.id) === {sku})
+                const send = (action, change) => json('{NICOLINI_API}' + action, {{method: 'POST',
+                    headers: {{'Content-Type': 'application/json', Nonce: answer.headers.get('Nonce')}}, body: JSON.stringify(change)}})
+                if (line) await send('/update-item', {{key: line.key, quantity: {want}}})
+                else await send('/add-item', {{id: Number({sku}), quantity: {want}}})
+                return true"
+            ),
+        )?;
+        Ok(())
+    }
+
+    fn fee(&mut self, _: &[Item]) -> Result<Option<Money>> {
+        let Some(neighbourhood) = &self.neighbourhood else {
+            return Ok(None);
+        };
+        let cart: Value = ask(
+            self.browser,
+            &format!("return await json('{NICOLINI_API}')"),
+        )?;
+        delivery::nicolini_fee(&cart, neighbourhood).map(Some)
+    }
+
+    fn show(&mut self) -> Result<()> {
+        self.browser.reload()
+    }
+}
+
+/// Guanabara keeps the cart of a visitor in the page, so this uses the buttons of the shop.
+/// Both branches share this cart.
+pub struct GuanabaraCart<'a> {
+    browser: &'a mut Browser,
+    branch: StoreId,
+}
+
+const GUANABARA: &str = "https://smguanabaraonline.com.br/";
+
+/// Finds a button and gives the point to click. Closes a notice that covers it, and refuses optional cookies.
+/// FIND is JavaScript that picks one of the visible `buttons`.
+fn point(find: &str) -> String {
+    format!(
+        "(() => {{
+            const buttons = [...document.querySelectorAll('button')].filter(button => button.offsetParent)
+            const says = text => buttons.findIndex(button => button.innerText.replace(/\\s+/g, ' ').trim().startsWith(text))
+            const button = {find}
+            if (!button) return null
+            button.scrollIntoView({{block: 'center', behavior: 'instant'}})
+            const box = button.getBoundingClientRect(), x = box.x + box.width / 2, y = box.y + box.height / 2
+            let top = document.elementFromPoint(x, y)
+            if (button.contains(top)) return [x, y]
+            while (top && getComputedStyle(top).position !== 'fixed') top = top.parentElement
+            const cover = top?.querySelector('button') ? top : top?.parentElement
+            const close = [...(cover?.querySelectorAll('button') ?? [])]
+            const pick = close.find(b => b.innerText.trim() === 'Recusar') ?? close.find(b => b.ariaLabel === 'Fechar') ?? (close.length === 1 ? close[0] : null)
+            pick?.click()
+            return null
+        }})()"
+    )
+}
+
+/// The buttons for the quantity come just before "Adicionar à lista".
+const PLUS: &str = "buttons[says('Adicionar ao carrinho')] ?? (says('Adicionar à lista') > 1 ? buttons[says('Adicionar à lista') - 1] : null)";
+const MINUS: &str = "says('Adicionar ao carrinho') < 0 && says('Adicionar à lista') > 1 ? buttons[says('Adicionar à lista') - 2] : null";
+
+impl<'a> GuanabaraCart<'a> {
+    pub fn open(browser: &'a mut Browser, branch: StoreId) -> Result<Self> {
+        choose_branch(browser, branch)?;
+        browser.go(GUANABARA)?;
+        ready(
+            browser,
+            "location.host === 'smguanabaraonline.com.br' && document.readyState === 'complete'",
+            "Guanabara",
+        )?;
+        Ok(GuanabaraCart { browser, branch })
+    }
+
+    fn click(&mut self, find: &str) -> Result<()> {
+        let found = self.browser.wait_for(&point(find), PATIENCE)?;
+        let (x, y) = found
+            .and_then(|p| Some((p[0].as_f64()?, p[1].as_f64()?)))
+            .ok_or_else(|| Error::data("the page has no button for the cart"))?;
+        self.browser.click(x, y)
+    }
+
+    fn amount_of(&mut self, sku: &str) -> Result<i64> {
+        Ok(self.read()?.get(sku).map_or(0, |held| held.amount))
+    }
+}
+
+impl Cart for GuanabaraCart<'_> {
+    fn amount(&self, item: &Item) -> i64 {
+        i64::from(item.packs) * item.weight()
+    }
+
+    fn read(&mut self) -> Result<HeldItems> {
+        let shop = shop_id(self.branch);
+        let rows = ask(
+            self.browser,
+            &format!(
+                "const cart = JSON.parse(localStorage.getItem('cart') ?? 'null')
+                if (!cart?.items?.length) return []
+                if (String(cart.storeId) !== '{shop}') throw Error('the cart belongs to another branch of Guanabara. Empty it on the website first')
+                return cart.items.map(item => ({{sku: String(item.product.id), amount: Math.round(item.quantity * 1000), total: Math.round(item.total * 100)}}))"
+            ),
+        )?;
+        Ok(held(rows))
+    }
+
+    fn change(&mut self, item: &Item, have: i64) -> Result<()> {
+        let want = self.amount(item);
+        self.browser.go(&item.product.url)?;
+        let mut have = have;
+        // One click changes the amount by one pack. The spare clicks cover a click that the page did not take.
+        let clicks = (want - have).abs() / item.weight().max(1) + 5;
+        for _ in 0..clicks {
+            if have == want {
+                return Ok(());
+            }
+            self.click(if have < want { PLUS } else { MINUS })?;
+            for _ in 0..15 {
+                std::thread::sleep(Duration::from_millis(100));
+                let now = self.amount_of(&item.product.sku)?;
+                if now != have {
+                    have = now;
+                    break;
+                }
+            }
+        }
+        if have == want {
+            Ok(())
+        } else {
+            Err(Error::data("the shop did not take the quantity"))
+        }
+    }
+
+    fn show(&mut self) -> Result<()> {
+        self.browser.go(GUANABARA)?;
+        self.click("buttons.find(button => /Ver carrinho/.test(button.innerText))")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_up_two_lines_of_one_product() {
+        let row = |sku: &str, amount, total| Row {
+            sku: sku.into(),
+            amount,
+            total: Money(total),
+        };
+        let cart = held(vec![
+            row("1", 1000, 500),
+            row("2", 300, 269),
+            row("1", 2000, 1000),
+        ]);
+        assert_eq!(
+            cart["1"],
+            Held {
+                amount: 3000,
+                total: Money(1500)
+            }
+        );
+        assert_eq!(cart["2"].amount, 300);
+    }
+}

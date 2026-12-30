@@ -45,6 +45,11 @@ pub trait Cart {
     /// Changes one product from the amount that the cart has to the amount of the item.
     fn change(&mut self, item: &Item, have: i64) -> Result<()>;
 
+    /// The delivery fee of the store for this cart. None means that the store does not show it yet.
+    fn fee(&mut self, _items: &[Item]) -> Result<Option<Money>> {
+        Ok(None)
+    }
+
     /// Shows the cart to the user.
     fn show(&mut self) -> Result<()>;
 }
