@@ -1,6 +1,6 @@
 ---
 name: groceries
-description: "Compare a grocery list across the online supermarkets of Pelotas, Brazil (Treichel, Guanabara, Nicolini, Peruzzo), find the cheapest order or split with delivery, show it on a local page, and fill the carts that the user approves. Use when the user asks for groceries, a meal, a party or household supplies in Pelotas, or names one of these stores. Never places an order."
+description: "Compare a grocery list across the online supermarkets of Pelotas, Brazil (Treichel, Guanabara, Nicolini, Peruzzo, Stok Center), find the cheapest order or split with delivery, show it on a local page, and fill the carts that the user approves. Use when the user asks for groceries, a meal, a party or household supplies in Pelotas, or names one of these stores. Never places an order."
 ---
 
 # Groceries
@@ -55,13 +55,13 @@ Put every detail that matters into the name: size, ply, meters per roll, fat, la
 
 ```bash
 groceries find --limit 6 "leite integral 1l" "arroz branco 5kg"
-groceries choose 1 treichel:12921 nicolini:1003923 peruzzo:15938 guanabara-dom-pedro:2827046 guanabara-d-almeida:none
+groceries choose 1 treichel:12921 nicolini:1003923 peruzzo:15938 stok-center:1956 guanabara-dom-pedro:2827046 guanabara-d-almeida:none
 ```
 
 `find` returns more than you need. You make the decision:
 
 - `MATCH` is `all` when the name has every word, `barcode` when the barcode equals that of such a product, and `some` for a partial match. Stores shorten names, so a `some` can be the right product: `PAPEL HIG DOBLE FD 30MT 12U` is 2-ply toilet paper with 12 rolls of 30 m.
-- `CLUB` is the price for club members. Guanabara gives it to everybody online. Nicolini and Peruzzo give it to members, so ask the user once about these clubs and run `groceries club nicolini peruzzo` with the right ones. The Peruzzo sign-in sets its club.
+- `CLUB` is the price for club members. Guanabara gives it to everybody online. Nicolini, Peruzzo and Stok Center give it to members, so ask the user once about these clubs and run `groceries club nicolini peruzzo stok-center` with the right ones. The Peruzzo sign-in sets its club.
 - A club price can have a limit per customer, for example 3 units. The comparison counts the rest at the normal price.
 - `COMPARE` is the price per kilogram, liter or piece that the user pays, with the club price where it applies.
 - Guanabara shows prices only in a browser, so `find` opens a Chrome window. A product without a price is not on sale today.
@@ -95,6 +95,8 @@ groceries fill --wait 10
 This waits up to 10 minutes for the approval, and then fills one cart per store in the Chrome window. It keeps products that were in a cart before.
 
 - Read every message. Tell the user about a new price, another delivery fee, or products from before.
+- The tool cannot fill the cart of Stok Center yet. The page says so before the approval, and the product names there open the products.
+- Stok Center has discounts that start at 2 or 3 units. The comparison does not count them, so mention them when the user buys several.
 - If a store fails, the others still work. Correct the choice at that store and let the user approve again.
 - If the user approves another plan after a cart was filled, the first cart keeps its products. Tell the user to empty it or to leave it unpaid.
 
