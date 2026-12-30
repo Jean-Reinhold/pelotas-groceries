@@ -92,7 +92,8 @@ pub struct Product {
     /// The barcode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ean: Option<String>,
-    /// The price of one unit in the cart. None means that only a live read gives the price.
+    /// The price of one unit in the cart, or of one kilogram when `by_weight` is true.
+    /// None means that only a live read gives the price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<Money>,
     /// The price before the offer.
@@ -101,6 +102,9 @@ pub struct Product {
     /// The price for members of the store's loyalty club, when it is lower.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub club_price: Option<Money>,
+    /// The store quotes every price per kilogram. One unit in the cart weighs `content`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_weight: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<Content>,
     /// The largest quantity that the store sells in one order.
@@ -131,15 +135,31 @@ impl Product {
             price: None,
             list_price: None,
             club_price: None,
+            by_weight: false,
             max_quantity: None,
             url: url.into(),
             image: None,
         }
     }
 
+    /// What a number of units costs at one of the prices of this product. Rounds only once.
+    pub fn cost(&self, price: Money, packs: u32) -> Money {
+        match self.content.filter(|_| self.by_weight) {
+            Some(weight) => {
+                let micro = i128::from(price.0) * i128::from(weight.micro) * i128::from(packs);
+                Money(((micro + 500_000) / 1_000_000) as i64)
+            }
+            None => price * packs,
+        }
+    }
+
     /// The price per kilogram, liter or piece.
     pub fn unit_price(&self) -> Option<Money> {
-        self.content?.unit_price(self.price?)
+        if self.by_weight {
+            self.price
+        } else {
+            self.content?.unit_price(self.price?)
+        }
     }
 
     /// The discount in whole percent, when the product is on offer.
@@ -197,5 +217,20 @@ mod tests {
         assert_eq!(valid_ean("7891000325857"), None);
         assert_eq!(valid_ean("33557"), None);
         assert_eq!(valid_ean("0000000000000"), None);
+    }
+
+    #[test]
+    fn rounds_the_price_of_weighed_goods_once() {
+        let banana = Product {
+            by_weight: true,
+            content: Some(Content::new(0.1, crate::size::Unit::Kilogram)),
+            price: Some(Money(898)),
+            ..Product::new(StoreId::GuanabaraDomPedro, "1", "BANANA PRATA KG", "")
+        };
+        assert_eq!(banana.cost(Money(898), 1), Money(90));
+        assert_eq!(banana.cost(Money(898), 10), Money(898));
+        assert_eq!(banana.unit_price(), Some(Money(898)));
+        let milk = Product::new(StoreId::Nicolini, "2", "LEITE 1L", "");
+        assert_eq!(milk.cost(Money(489), 6), Money(2934));
     }
 }
