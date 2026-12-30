@@ -69,7 +69,8 @@ pub fn price(product: &Product, clubs: &BTreeSet<StoreId>) -> Option<Money> {
         .or(product.price)
 }
 
-fn cost(choice: &Choice, clubs: &BTreeSet<StoreId>) -> Option<Money> {
+/// What a choice costs in total. None means that the user cannot buy it.
+pub fn cost(choice: &Choice, clubs: &BTreeSet<StoreId>) -> Option<Money> {
     let product = choice.product.as_ref()?;
     let in_stock = product.max_quantity.is_none_or(|max| choice.packs <= max);
     price(product, clubs)

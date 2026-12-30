@@ -1,0 +1,226 @@
+//! The comparison page. It runs on this computer only, while somebody uses it.
+
+use crate::{
+    compare::{Comparison, cost},
+    db::{Db, to_json},
+    error::{Error, Result},
+    product::StoreId,
+};
+use serde_json::{Map, Value, json};
+use std::{
+    io::Read,
+    time::{Duration, Instant},
+};
+use tiny_http::{Header, Method, Request, Response, Server};
+
+const FILES: [(&str, &str, &str); 3] = [
+    (
+        "/",
+        "text/html; charset=utf-8",
+        include_str!("../web/index.html"),
+    ),
+    (
+        "/app.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/app.js"),
+    ),
+    (
+        "/style.css",
+        "text/css; charset=utf-8",
+        include_str!("../web/style.css"),
+    ),
+];
+
+/// The site closes itself after this time without a request. An open page asks every two seconds.
+const IDLE: Duration = Duration::from_secs(30 * 60);
+
+pub struct Site {
+    server: Server,
+    port: u16,
+    /// Only a command of the same user knows this word, so no web page can close the site.
+    secret: String,
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name, value).expect("the header is valid")
+}
+
+/// What the page shows. The page needs only this one answer.
+pub fn data(db: &Db) -> Result<Value> {
+    let comparison = match Comparison::load(db) {
+        Ok(comparison) => comparison,
+        Err(Error::Input(_)) => return Ok(json!({"message": "O carrinho está vazio."})),
+        Err(error) => return Err(error),
+    };
+    let costs: Map<String, Value> = comparison
+        .lines
+        .iter()
+        .map(|line| {
+            let stores = line.choices.iter().map(|(store, choice)| {
+                (
+                    store.slug().to_string(),
+                    json!(cost(choice, &comparison.clubs)),
+                )
+            });
+            (line.id.to_string(), Value::Object(stores.collect()))
+        })
+        .collect();
+    let names: Map<String, Value> = StoreId::ALL
+        .iter()
+        .map(|s| (s.slug().to_string(), s.name().into()))
+        .collect();
+    let empty = comparison.plans.is_empty();
+    let mut data: Value =
+        serde_json::from_str(&to_json(&comparison)?).map_err(|e| Error::data(e.to_string()))?;
+    data["costs"] = costs.into();
+    data["names"] = names.into();
+    if empty {
+        data["message"] = "Nenhum mercado aceita este carrinho ainda. Faltam produtos, ou o pedido está abaixo do mínimo.".into();
+    }
+    Ok(data)
+}
+
+impl Site {
+    /// Listens on a free port of this computer.
+    pub fn new(secret: String) -> Result<Site> {
+        let server = Server::http("127.0.0.1:0")
+            .map_err(|e| Error::data(format!("cannot start the site: {e}")))?;
+        let port = server
+            .server_addr()
+            .to_ip()
+            .map(|address| address.port())
+            .unwrap_or_default();
+        Ok(Site {
+            server,
+            port,
+            secret,
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Answers until a command closes the site, or until nobody uses it.
+    pub fn run(&self, db: &Db) -> Result<()> {
+        let mut last = Instant::now();
+        while last.elapsed() < IDLE {
+            let Some(request) = self.server.recv_timeout(Duration::from_secs(5))? else {
+                continue;
+            };
+            last = Instant::now();
+            if self.answer(request, db) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns true when the request closes the site.
+    fn answer(&self, mut request: Request, db: &Db) -> bool {
+        let value = |name: &'static str| {
+            request
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv(name))
+                .map(|h| h.value.as_str().to_string())
+        };
+        // Another website can point its own name at this computer. Its requests carry that name.
+        let local = value("Host").is_some_and(|host| host == format!("127.0.0.1:{}", self.port));
+        let (method, path) = (request.method().clone(), request.url().to_string());
+        let (mut status, mut kind, mut body, mut close) = (
+            404,
+            "text/plain; charset=utf-8",
+            String::from("not found"),
+            false,
+        );
+        if !local {
+            (status, body) = (403, "forbidden".into());
+        } else if method == Method::Post && path == "/close" {
+            let mut secret = String::new();
+            let _ = request.as_reader().take(100).read_to_string(&mut secret);
+            close = secret == self.secret;
+            (status, body) = if close {
+                (200, "closed".into())
+            } else {
+                (403, "forbidden".into())
+            };
+        } else if method == Method::Get && path == "/data" {
+            kind = "application/json";
+            (status, body) = match data(db) {
+                Ok(data) => (200, data.to_string()),
+                Err(error) => (500, json!({"message": error.to_string()}).to_string()),
+            };
+        } else if let Some((_, file_kind, file)) = FILES
+            .iter()
+            .find(|(name, ..)| method == Method::Get && *name == path)
+        {
+            (status, kind, body) = (200, file_kind, file.to_string());
+        }
+        let response = Response::from_string(body)
+            .with_status_code(status)
+            .with_header(header("Content-Type", kind))
+            .with_header(header("Cache-Control", "no-store"))
+            .with_header(header("X-Content-Type-Options", "nosniff"))
+            .with_header(header(
+                "Content-Security-Policy",
+                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            ));
+        let _ = request.respond(response);
+        close
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{money::Money, product::Product};
+    use std::{io::Write, net::TcpStream, thread};
+
+    fn ask(port: u16, method: &str, path: &str, host: &str, body: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(stream, "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        (answer[9..12].parse().unwrap(), answer)
+    }
+
+    #[test]
+    fn serves_the_page_until_the_right_command_closes_it() {
+        let db = Db::in_memory().unwrap();
+        let site = Site::new("secret".into()).unwrap();
+        let port = site.port();
+        let local = format!("127.0.0.1:{port}");
+        thread::scope(|scope| {
+            let running = scope.spawn(|| site.run(&db));
+            for path in ["/", "/app.js", "/style.css", "/data"] {
+                assert_eq!(ask(port, "GET", path, &local, "").0, 200, "{path}");
+            }
+            assert!(ask(port, "GET", "/data", &local, "").1.contains("vazio"));
+            assert_eq!(ask(port, "GET", "/../Cargo.toml", &local, "").0, 404);
+            assert_eq!(ask(port, "GET", "/data", "evil.example", "").0, 403);
+            assert_eq!(ask(port, "POST", "/close", &local, "guess").0, 403);
+            assert_eq!(ask(port, "POST", "/close", &local, "secret").0, 200);
+            running.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn gives_the_cost_of_each_line_at_each_store() {
+        let db = Db::in_memory().unwrap();
+        let line = db.add_line("leite 1l", 6).unwrap();
+        let milk = Product {
+            price: Some(Money(489)),
+            ..Product::new(StoreId::Nicolini, "1", "LEITE 1L", "")
+        };
+        db.choose(line, StoreId::Nicolini, Some(&milk), 6).unwrap();
+        db.choose(line, StoreId::Peruzzo, None, 1).unwrap();
+        let data = data(&db).unwrap();
+        assert_eq!(
+            data["costs"][line.to_string()],
+            json!({"nicolini": 2934, "peruzzo": null})
+        );
+        assert_eq!(data["plans"][0]["total"], 2934);
+        assert_eq!(data["names"]["nicolini"], "Nicolini");
+    }
+}

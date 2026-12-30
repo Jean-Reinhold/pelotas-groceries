@@ -14,6 +14,7 @@ pub mod optimize;
 pub mod product;
 pub mod search;
 pub mod settings;
+pub mod site;
 pub mod size;
 pub mod store;
 pub mod table;
