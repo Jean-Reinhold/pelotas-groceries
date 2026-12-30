@@ -25,9 +25,11 @@ groceries setup --check
 - If a catalogue is missing or older than 7 days, run `groceries sync`. All stores take about six minutes, so run it in the background.
 - If the delivery area is missing, ask the user to run `groceries setup`.
 
-Peruzzo and Stok Center need a sign-in to tell their fee and to fill their cart. Guanabara fills a cart without one, but tells its fee and delivery times only after a sign-in. Treichel fills a cart without one, but with a sign-in the cart has the user's address and also shows in the user's own Chrome.
+No command opens a browser, except `login` and `setup` when a sign-in is missing. Do not drive a browser yourself for prices or carts.
 
-The tool keeps each sign-in in its own Chrome profile, so `find`, `refresh` and `fill` need nothing else. When `setup --check` says "not signed in", run one of these commands:
+Guanabara, Peruzzo and Stok Center need a sign-in to tell their fee and to fill their cart. Stok Center needs it for its prices too. Treichel fills a cart without one, but with a sign-in the cart has the user's address.
+
+The tool keeps each sign-in, so `find`, `refresh` and `fill` need nothing else. When `setup --check` says "not signed in", run one of these commands:
 
 ```bash
 groceries login guanabara-d-almeida   # also covers Dom Pedro
@@ -36,7 +38,7 @@ groceries login stok-center
 groceries login treichel
 ```
 
-This opens the login page in the Chrome window of the tool, and waits 15 minutes. Tell the user before you run it. It ends by itself after the sign-in, and saves the fee for the address of the account.
+This opens the login page in a Chrome window, and waits 15 minutes. Tell the user before you run it. It ends by itself after the sign-in, and saves the fee for the address of the account.
 
 If the user is already signed in to the store in their own Chrome and the omp browser relay is on, copy that sign-in once instead. Ask the user first. `browser.open` in eval prints the address of the relay:
 
@@ -44,7 +46,7 @@ If the user is already signed in to the store in their own Chrome and the omp br
 GROCERIES_CHROME_URL=http://127.0.0.1:PORT groceries login peruzzo
 ```
 
-Do not set `GROCERIES_CHROME_URL` for the other commands. The carts of Guanabara, Peruzzo and Stok Center belong to the account, so the user also sees them in their own Chrome. A Treichel cart shows there only when its sign-in was copied from that Chrome.
+The other commands do not use `GROCERIES_CHROME_URL`.
 
 ## 2. Write the list
 
@@ -69,7 +71,7 @@ groceries choose 1 treichel:12921 nicolini:1003923 peruzzo:15938 stok-center:195
 - `CLUB` is the price for club members. Guanabara gives it to everybody online. Nicolini, Peruzzo and Stok Center give it to members, so ask the user once about these clubs and run `groceries club nicolini peruzzo stok-center` with the right ones. The sign-in at Peruzzo or Stok Center sets the club of that store.
 - A club price can have a limit per customer, for example 3 units. The comparison counts the rest at the normal price.
 - `COMPARE` is the price per kilogram, liter or piece that the user pays, with the club price where it applies.
-- Guanabara shows prices only in a browser, so `find` opens a Chrome window. A product without a price is not on sale today.
+- A product of Guanabara without a price is not on sale today.
 - Decide for every store. Use `none` when a store has nothing equal.
 - When the packs differ, set their number: `nicolini:2560x2`.
 
@@ -93,11 +95,13 @@ A fee marked as assumed is the highest fee of the other stores. Say so when it d
 
 ## 5. Fill the carts
 
+The button on the page starts the fill, and the page then shows a link to each cart. Run this command too, to get the messages:
+
 ```bash
 groceries fill --wait 10
 ```
 
-This waits up to 10 minutes for the approval, and then fills one cart per store in the Chrome window. It keeps products that were in a cart before.
+It waits up to 10 minutes for the approval. It keeps products that were in a cart before. A second run changes nothing, but do not run it after the user paid, because it would fill the cart again.
 
 - Read every message. Tell the user about a new price, another delivery fee, or products from before.
 - Stok Center refuses more units than an offer allows. The comparison then shows the line as missing at that store.
@@ -105,4 +109,4 @@ This waits up to 10 minutes for the approval, and then fills one cart per store 
 - If a store fails, the others still work. Correct the choice at that store and let the user approve again.
 - If the user approves another plan after a cart was filled, the first cart keeps its products. Tell the user to empty it or to leave it unpaid.
 
-Finish with the total and what the user still has to do in each cart. When the user is done, run `groceries close`.
+Finish with the total, the address of the page with the links to the carts, and what the user still has to do in each cart. When the user is done, run `groceries close`.

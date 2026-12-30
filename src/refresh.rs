@@ -32,18 +32,23 @@ pub fn chosen(db: &Db, store: StoreId) -> Result<Vec<Product>> {
     Ok(products.into_values().collect())
 }
 
+/// The same product without a price.
+pub fn not_sold(known: &Product) -> Product {
+    Product {
+        price: None,
+        list_price: None,
+        club_price: None,
+        club_limit: None,
+        ..known.clone()
+    }
+}
+
 /// Reads every chosen product of a store again and saves it. Returns the products whose price changed.
 /// After an error, the products that it read before the error are up to date.
 pub fn refresh(db: &Db, store: StoreId, source: &mut dyn SingleSource) -> Result<Vec<Change>> {
     let mut changes = Vec::new();
     for known in chosen(db, store)? {
-        let mut product = source.read(&known)?.unwrap_or_else(|| Product {
-            price: None,
-            list_price: None,
-            club_price: None,
-            club_limit: None,
-            ..known.clone()
-        });
+        let mut product = source.read(&known)?.unwrap_or_else(|| not_sold(&known));
         db.update_product(&mut product)?;
         if (product.price, product.club_price) != (known.price, known.club_price) {
             changes.push(Change {

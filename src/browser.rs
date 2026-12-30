@@ -1,11 +1,11 @@
-//! Drives a visible Chrome window for the shops that answer only to a browser.
+//! Drives a visible Chrome window, where the user signs in on the page of a store. Nothing else needs a browser.
 //!
 //! The window uses its own profile, apart from the user's Chrome. It does not hide that a program controls it.
 
 use crate::error::{Error, Result};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::BTreeMap,
     fs,
     net::TcpStream,
     path::{Path, PathBuf},
@@ -18,13 +18,9 @@ use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 pub struct Browser {
     socket: WebSocket<MaybeTlsStream<TcpStream>>,
     last_id: u64,
-    events: VecDeque<Value>,
-    /// The page load that the last `go` started. Answers of an older page do not count.
-    page: String,
     process: Option<Child>,
     /// The tab in a Chrome that serves several tabs over one connection.
     session: Option<String>,
-    keep_tab: bool,
 }
 
 fn failed(what: &str, reason: impl ToString) -> Error {
@@ -49,14 +45,14 @@ fn find_chrome() -> Result<PathBuf> {
         .or_else(|| NAMES.iter().map(PathBuf::from).find(|path| path.exists()))
         .ok_or_else(|| {
             Error::input(
-                "Guanabara needs Google Chrome. Install it, or set GROCERIES_CHROME to its path",
+                "a sign-in needs Google Chrome. Install it, or set GROCERIES_CHROME to its path",
             )
         })
 }
 
 /// Finds an open tab, or asks Chrome for a new one. Returns the address to control it.
 /// The profile folder has the port of the window that uses it.
-fn find_tab(profile: &Path, host: Option<&str>) -> Option<String> {
+fn find_tab(profile: &Path) -> Option<String> {
     let port: u16 = fs::read_to_string(profile.join("DevToolsActivePort"))
         .ok()?
         .lines()
@@ -75,16 +71,9 @@ fn find_tab(profile: &Path, host: Option<&str>) -> Option<String> {
         .read_to_string()
         .ok()?;
     let tabs: Vec<Value> = serde_json::from_str(&text).ok()?;
-    let usable = |tab: &&Value| {
-        let url = tab["url"].as_str().unwrap_or_default();
-        tab["type"] == "page"
-            && (url == "about:blank"
-                || host.is_some_and(|host| url.split('/').nth(2) == Some(host)))
-    };
     if let Some(address) = tabs
         .iter()
-        .filter(usable)
-        .max_by_key(|tab| tab["url"] != "about:blank")
+        .find(|tab| tab["type"] == "page" && tab["url"] == "about:blank")
         .and_then(|tab| tab["webSocketDebuggerUrl"].as_str())
     {
         return Some(address.to_string());
@@ -103,13 +92,8 @@ fn find_tab(profile: &Path, host: Option<&str>) -> Option<String> {
 impl Browser {
     /// Opens a tab in the window of this profile. Starts Chrome when the window is not open.
     pub fn open(profile: &Path) -> Result<Browser> {
-        Browser::open_for(profile, None)
-    }
-
-    /// The same, but goes on in a tab that already shows this store.
-    pub fn open_for(profile: &Path, host: Option<&str>) -> Result<Browser> {
         fs::create_dir_all(profile)?;
-        let (address, process) = match find_tab(profile, host) {
+        let (address, process) = match find_tab(profile) {
             Some(address) => (address, None),
             None => {
                 let _ = fs::remove_file(profile.join("DevToolsActivePort"));
@@ -128,7 +112,7 @@ impl Browser {
                     .map_err(|e| failed("cannot start", e))?;
                 let deadline = Instant::now() + Duration::from_secs(20);
                 loop {
-                    if let Some(address) = find_tab(profile, host) {
+                    if let Some(address) = find_tab(profile) {
                         break (address, Some(process));
                     }
                     if Instant::now() > deadline {
@@ -194,18 +178,14 @@ impl Browser {
         Browser {
             socket,
             last_id: 0,
-            events: VecDeque::new(),
-            page: String::new(),
             process,
             session: None,
-            keep_tab: false,
         }
     }
 
     fn prepare(self) -> Result<Browser> {
         let mut browser = self;
         browser.call("Page.enable", json!({}))?;
-        browser.call("Network.enable", json!({}))?;
         // Chrome ignores mouse clicks in a tab that another tab covers.
         browser.call("Page.bringToFront", json!({}))?;
         Ok(browser)
@@ -254,11 +234,6 @@ impl Browser {
                 }
                 return Ok(message["result"].take());
             }
-            if message["method"].is_string()
-                && message["sessionId"].as_str() == self.session.as_deref()
-            {
-                self.events.push_back(message);
-            }
         }
         Err(failed(method, "no answer after 30 seconds"))
     }
@@ -279,71 +254,24 @@ impl Browser {
     }
 
     /// The cookies with these names that Chrome sends to the address. They can be a sign-in, so never print them.
-    pub fn cookies(&mut self, url: &str, names: &[&str]) -> Result<Vec<Value>> {
-        let mut answer = self.call("Network.getCookies", json!({"urls": [url]}))?;
-        let Value::Array(cookies) = answer["cookies"].take() else {
-            return Ok(Vec::new());
-        };
-        Ok(cookies
+    pub fn cookies(&mut self, url: &str, names: &[&str]) -> Result<BTreeMap<String, String>> {
+        let answer = self.call("Network.getCookies", json!({"urls": [url]}))?;
+        Ok(answer["cookies"]
+            .as_array()
             .into_iter()
-            .filter(|cookie| {
-                cookie["name"]
-                    .as_str()
-                    .is_some_and(|name| names.contains(&name))
-            })
-            .map(|cookie| {
-                // The other fields describe the cookie, and Chrome does not take them back.
-                let mut copy = json!({});
-                for field in [
-                    "name", "value", "domain", "path", "secure", "httpOnly", "sameSite",
-                ] {
-                    if !cookie[field].is_null() {
-                        copy[field] = cookie[field].clone();
-                    }
-                }
-                if cookie["expires"].as_f64().is_some_and(|end| end > 0.0) {
-                    copy["expires"] = cookie["expires"].clone();
-                }
-                copy
-            })
+            .flatten()
+            .filter_map(|cookie| Some((cookie["name"].as_str()?, cookie["value"].as_str()?)))
+            .filter(|(name, _)| names.contains(name))
+            .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect())
     }
 
-    pub fn set_cookies(&mut self, cookies: Vec<Value>) -> Result<()> {
-        self.call("Network.setCookies", json!({"cookies": cookies}))?;
-        Ok(())
-    }
-
     pub fn go(&mut self, url: &str) -> Result<()> {
-        self.events.clear();
         let answer = self.call("Page.navigate", json!({"url": url}))?;
         match answer["errorText"].as_str() {
             Some(error) => Err(failed("cannot open the page", error)),
-            None => {
-                self.page = answer["loaderId"].as_str().unwrap_or_default().to_string();
-                Ok(())
-            }
+            None => Ok(()),
         }
-    }
-
-    pub fn reload(&mut self) -> Result<()> {
-        self.call("Page.reload", json!({}))?;
-        Ok(())
-    }
-
-    /// Clicks a point of the window with the mouse.
-    pub fn click(&mut self, x: f64, y: f64) -> Result<()> {
-        for (kind, button, count) in [
-            ("mouseMoved", "none", 0),
-            ("mousePressed", "left", 1),
-            ("mouseReleased", "left", 1),
-        ] {
-            self.call(
-                "Input.dispatchMouseEvent",
-                json!({"type": kind, "x": x, "y": y, "button": button, "clickCount": count}),
-            )?;
-        }
-        Ok(())
     }
 
     /// Waits until the script gives a value other than null, false or an empty string.
@@ -375,70 +303,16 @@ impl Browser {
         }
         Ok(self.wait_for(check, Duration::from_secs(10))?.is_some())
     }
-
-    /// Waits for an answer that the page itself requested since the last `go`. Returns its status and text.
-    pub fn response(
-        &mut self,
-        wanted: impl Fn(&str) -> bool,
-        limit: Duration,
-    ) -> Result<Option<(u16, String)>> {
-        let deadline = Instant::now() + limit;
-        let mut found: Option<(String, u16)> = None;
-        loop {
-            let event = match self.events.pop_front() {
-                Some(event) => event,
-                None => match self.read(deadline)? {
-                    Some(event) => event,
-                    None => return Ok(None),
-                },
-            };
-            let params = &event["params"];
-            let id = params["requestId"].as_str().unwrap_or_default();
-            match event["method"].as_str() {
-                Some("Network.responseReceived")
-                    if found.is_none()
-                        && wanted(params["response"]["url"].as_str().unwrap_or_default()) =>
-                {
-                    // A preflight has no content of its own.
-                    if params["type"] != "Preflight" && params["loaderId"] == self.page {
-                        found = Some((
-                            id.to_string(),
-                            params["response"]["status"].as_u64().unwrap_or(0) as u16,
-                        ));
-                    }
-                }
-                Some("Network.loadingFinished" | "Network.loadingFailed")
-                    if found.as_ref().is_some_and(|(wanted, _)| wanted == id) =>
-                {
-                    let (id, status) = found.expect("the guard checked it");
-                    let body = self.call("Network.getResponseBody", json!({"requestId": id}))?;
-                    return Ok(Some((
-                        status,
-                        body["body"].as_str().unwrap_or_default().to_string(),
-                    )));
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// Leaves the window open for the user.
-    pub fn leave_open(mut self) {
-        self.process = None;
-        self.keep_tab = true;
-    }
 }
 
 impl Drop for Browser {
     /// Closes the window that this tool started. In a window that was open before, closes only the tab.
     fn drop(&mut self) {
         let Some(mut process) = self.process.take() else {
-            if !self.keep_tab {
-                let _ = self.call("Page.close", json!({}));
-            }
+            let _ = self.call("Page.close", json!({}));
             return;
         };
-        // A clean exit lets Chrome save the cart and the cookies.
+        // A clean exit lets Chrome save the cookies.
         let _ = self.call("Browser.close", json!({}));
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
@@ -484,10 +358,7 @@ mod tests {
             None
         );
         drop(browser);
-        assert!(
-            find_tab(&profile, None).is_none(),
-            "the window is still open"
-        );
+        assert!(find_tab(&profile).is_none(), "the window is still open");
         fs::remove_dir_all(profile).unwrap();
     }
 

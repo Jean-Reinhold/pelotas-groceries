@@ -1,19 +1,21 @@
 //! Stok Center in Pelotas. The shop runs on VIPCommerce.
 //!
-//! The shop refuses programs that are not a browser, so the requests run in its own page. They use the token that
-//! the page gives to every visitor. The token stays in the page.
+//! The service behind the pages answers with the token that the page gives to every visitor, or with the one of a customer.
 
 use super::{CatalogSource, Progress, SingleSource};
 use crate::{
-    browser::Browser,
+    carts,
     error::{Error, Result},
+    http::{Http, Request},
     money::Money,
     product::{Product, StoreId, valid_ean},
+    session::{Cookies, decode},
     size::{Content, Unit},
 };
+use regex::Regex;
 use serde::Deserialize;
-use serde_json::{Value, json};
-use std::{thread, time::Duration};
+use serde_json::Value;
+use std::sync::LazyLock;
 
 pub const HOST: &str = "https://www.stokonline.com.br";
 pub const API: &str =
@@ -21,18 +23,59 @@ pub const API: &str =
 const IMAGES: &str = "https://produto-assets-vipcommerce-com-br.br-se1.magaluobjects.com/250x250";
 /// The delivery addresses of the customer. The cart needs only the ID of one.
 pub const ADDRESSES: &str = "https://services.vipcommerce.com.br/api-admin/v1/org/130/filial/1/loja/clientes/enderecos/getEnderecosEntrega";
-/// JavaScript that gives the headers of a request. TOKEN is `vip-token` for a visitor or `cliente-token` for a customer.
-pub const HEADERS: &str = r"const headers = token => ({
-    authorization: 'Bearer ' + (document.cookie.match(RegExp(token + '=[^;]*?(eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+)'))?.[1] ?? ''),
-    'sessao-id': decodeURIComponent(document.cookie.match(/sessao-id=([^;]*)/)?.[1] ?? ''),
-    domainkey: 'stokonline.com.br', organizationid: '130', 'content-type': 'application/json'})";
 /// JavaScript that gives true only when a customer is signed in. The store refuses this request from a visitor.
 pub const SIGNED_IN: &str = r"location.host === 'www.stokonline.com.br' && /cliente-token=/.test(document.cookie) &&
     fetch('https://services.vipcommerce.com.br/api-admin/v1/org/130/filial/1/loja/clientes/enderecos/getEnderecosEntrega', {headers: {
         authorization: 'Bearer ' + (document.cookie.match(/cliente-token=[^;]*?(eyJ[\w-]+\.[\w-]+\.[\w-]+)/)?.[1] ?? ''),
         'sessao-id': decodeURIComponent(document.cookie.match(/sessao-id=([^;]*)/)?.[1] ?? ''),
         domainkey: 'stokonline.com.br', organizationid: '130'}}).then(answer => answer.ok)";
-const PAUSE: Duration = Duration::from_millis(750);
+
+static TOKEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"eyJ[\w-]+\.[\w-]+\.[\w-]+").expect("the pattern is valid"));
+
+/// What the service wants to know about who asks.
+pub struct Visit {
+    bearer: String,
+    id: String,
+}
+
+impl Visit {
+    /// None when nobody is signed in.
+    pub fn customer(cookies: &Cookies) -> Option<Visit> {
+        Visit::with("cliente-token", cookies)
+    }
+
+    /// Uses the token of a visitor when there is one, because prices need no customer.
+    fn visitor(cookies: &Cookies) -> Option<Visit> {
+        Visit::with("vip-token", cookies).or_else(|| Visit::customer(cookies))
+    }
+
+    fn with(name: &str, cookies: &Cookies) -> Option<Visit> {
+        let token = decode(cookies.get(name)?);
+        Some(Visit {
+            bearer: format!("Bearer {}", TOKEN.find(&token)?.as_str()),
+            id: decode(cookies.get("sessao-id").map_or("", String::as_str)),
+        })
+    }
+
+    /// Sends one request. CHANGE makes it a write.
+    pub fn ask(&self, http: &impl Http, url: &str, change: Option<Value>) -> Result<Value> {
+        carts::ask(
+            http,
+            &Request {
+                method: if change.is_some() { "POST" } else { "GET" },
+                url,
+                headers: &[
+                    ("authorization", &self.bearer),
+                    ("sessao-id", &self.id),
+                    ("domainkey", "stokonline.com.br"),
+                    ("organizationid", "130"),
+                ],
+                json: change.map(|change| change.to_string()),
+            },
+        )
+    }
+}
 
 #[derive(Deserialize)]
 struct Item {
@@ -125,41 +168,24 @@ impl Item {
     }
 }
 
-pub struct Stok<'a> {
-    browser: &'a mut Browser,
+pub struct Stok<H> {
+    pub http: H,
+    pub cookies: Cookies,
 }
 
-impl<'a> Stok<'a> {
-    pub fn open(browser: &'a mut Browser) -> Result<Self> {
-        browser.go(HOST)?;
-        // The page asks for the token of a visitor while it loads.
-        match browser.wait_for(
-            "/vip-token=/.test(document.cookie) && /sessao-id=/.test(document.cookie)",
-            Duration::from_secs(25),
-        )? {
-            Some(_) => Ok(Stok { browser }),
-            None => Err(Error::data("the page of Stok Center did not load")),
-        }
+impl<H: Http> Stok<H> {
+    fn read_json(&self, path: &str) -> Result<Value> {
+        let visit = Visit::visitor(&self.cookies).ok_or_else(|| {
+            Error::input(
+                "Stok Center shows its prices after a sign-in. Run: groceries login stok-center",
+            )
+        })?;
+        visit.ask(&self.http, &format!("{API}{path}"), None)
     }
+}
 
-    fn read_json(&mut self, path: &str) -> Result<Value> {
-        let mut answer = self.browser.run(&format!(
-            "(async () => {{
-                {HEADERS}
-                const answer = await fetch({}, {{headers: headers('vip-token')}})
-                return {{status: answer.status, body: answer.ok ? await answer.json() : null}}
-            }})()",
-            json!(format!("{API}{path}"))
-        ))?;
-        let host = "Stok Center".to_string();
-        match answer["status"].as_u64().unwrap_or(0) as u16 {
-            200 => Ok(answer["body"].take()),
-            status @ (401 | 403 | 429) => Err(Error::Refused { host, status }),
-            status => Err(Error::Status { host, status }),
-        }
-    }
-
-    fn catalog(&mut self, progress: Progress) -> Result<Vec<Product>> {
+impl<H: Http> CatalogSource for Stok<H> {
+    fn catalog(&self, progress: Progress) -> Result<Vec<Product>> {
         #[derive(Deserialize)]
         struct Department {
             #[serde(rename = "classificacao_mercadologica_id")]
@@ -172,7 +198,6 @@ impl<'a> Stok<'a> {
         for department in departments {
             let (mut page, mut last_page) = (1, 1);
             while page <= last_page {
-                thread::sleep(PAUSE);
                 let mut answer = self.read_json(&format!(
                     "/classificacoes_mercadologicas/departamentos/{}/produtos?page={page}&limit=100",
                     department.id
@@ -197,20 +222,8 @@ fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
         .map_err(|e| Error::data(format!("cannot read the products of Stok Center: {e}")))
 }
 
-/// Opens its own tab for the download.
-pub struct StokCatalog {
-    pub open: fn() -> Result<Browser>,
-}
-
-impl CatalogSource for StokCatalog {
-    fn catalog(&self, progress: Progress) -> Result<Vec<Product>> {
-        Stok::open(&mut (self.open)()?)?.catalog(progress)
-    }
-}
-
-impl SingleSource for Stok<'_> {
+impl<H: Http> SingleSource for Stok<H> {
     fn read(&mut self, known: &Product) -> Result<Option<Product>> {
-        thread::sleep(PAUSE);
         let mut answer = match self.read_json(&format!("/produtos/{}/detalhes", known.sku)) {
             Ok(answer) => answer,
             Err(Error::Status { status: 404, .. }) => return Ok(None),

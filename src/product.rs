@@ -45,12 +45,7 @@ impl StoreId {
         )
     }
 
-    /// The store answers only to a browser, so only one job at a time can read it.
-    pub fn needs_browser(self) -> bool {
-        self.is_live() || self == StoreId::StokCenter
-    }
-
-    /// The store shows prices only in a browser, one search at a time.
+    /// The catalogue of the store has no prices. The tool reads them for the products that it needs.
     pub fn is_live(self) -> bool {
         matches!(
             self,

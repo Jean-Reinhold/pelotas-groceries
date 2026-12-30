@@ -174,9 +174,10 @@ function bill(plan) {
   const state = store => {
     const fill = data.fills[store]
     if (!data.approved) return null
-    if (fill?.state === 'done') return el('dt', {className: 'state', textContent: `Cart ready. ${fill.message}`})
+    if (fill?.state === 'done') return el('dt', {className: 'state'}, `Cart ready. ${fill.message} `,
+      el('a', {href: `/cart/${store}`, target: '_blank', rel: 'noreferrer', textContent: 'Open the cart'}))
     if (fill?.state === 'failed') return el('dt', {className: 'state alert', textContent: fill.message})
-    return el('dt', {className: 'state muted', textContent: fill ? 'Filling the cart' : 'Waiting for the agent'})
+    return el('dt', {className: 'state muted', textContent: fill ? 'Filling the cart' : 'Waiting for the other cart'})
   }
   $('bill').replaceChildren(
     ...plan.orders.map(order => el('dl', {className: data.approved ? '' : 'detail'}, el('dt', {className: 'name', textContent: data.names[order.store]}),
@@ -188,8 +189,9 @@ function bill(plan) {
   $('back').hidden = !data.approved || states.includes('filling')
   $('approve').disabled = $('back').disabled = busy
   $('note').className = ''
-  $('note').textContent = data.approved && states.every(state => state === 'done') ? 'Check each cart in the Chrome window and pay there. Nothing is ordered until you pay.'
-    : data.approved ? 'Tell the agent that you are ready. It fills the carts, and you pay.'
+  $('note').textContent = data.approved && states.every(state => state === 'done') ? 'Open each cart, check it and pay there. Nothing is ordered until you pay.'
+    : data.approved && states.includes('failed') && !states.includes('filling') ? 'A cart is not ready. Go back, and click the button again.'
+    : data.approved ? 'The carts fill now. This takes a few seconds.'
     : [plan.missing.length ? `You still need ${without(plan)}.` : '',
       'This does not place an order. You check each cart and pay yourself.'].filter(Boolean).join(' ')
 }

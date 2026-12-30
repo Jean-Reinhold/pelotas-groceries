@@ -54,9 +54,6 @@ pub trait Cart {
     fn advice(&self) -> &'static str {
         ""
     }
-
-    /// Shows the cart to the user.
-    fn show(&mut self) -> Result<()>;
 }
 
 /// The products of an order. Two lines of the list can have the same product.
@@ -186,9 +183,6 @@ mod tests {
             if let Some(sku) = self.race.take() {
                 self.cart.remove(sku);
             }
-            Ok(())
-        }
-        fn show(&mut self) -> Result<()> {
             Ok(())
         }
     }

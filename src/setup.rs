@@ -1,12 +1,14 @@
 //! Helps the user sign in to the stores that need an account.
 //!
 //! The user signs in on the page of the store, in the Chrome window of this tool. The tool never asks for a
-//! password and never reads who is signed in. It only checks whether somebody is.
+//! password and never reads who is signed in. It only checks whether somebody is, and keeps the cookies of the store.
 
 use crate::{
     browser::Browser,
+    carts,
     error::Result,
     product::StoreId,
+    session::Sessions,
     store::{peruzzo, stok},
 };
 use std::{
@@ -17,9 +19,11 @@ use std::{
 
 pub struct Account {
     pub name: &'static str,
-    pub url: &'static str,
+    /// The name in the file with the sign-ins.
+    key: &'static str,
+    url: &'static str,
     /// The page where a customer signs in or creates an account.
-    pub login: &'static str,
+    login: &'static str,
     pub stores: &'static [StoreId],
     /// JavaScript that gives true only when somebody is signed in.
     check: &'static str,
@@ -33,6 +37,7 @@ pub struct Account {
 pub const ACCOUNTS: [Account; 4] = [
     Account {
         name: "Treichel",
+        key: carts::TREICHEL,
         url: "https://delivery.atacadotreichel.com.br/",
         login: "https://delivery.atacadotreichel.com.br/login",
         stores: &[StoreId::Treichel],
@@ -45,6 +50,7 @@ pub const ACCOUNTS: [Account; 4] = [
     },
     Account {
         name: "Guanabara",
+        key: carts::GUANABARA,
         url: "https://smguanabaraonline.com.br/",
         login: "https://smguanabaraonline.com.br/",
         stores: &[StoreId::GuanabaraDomPedro, StoreId::GuanabaraDAlmeida],
@@ -58,6 +64,7 @@ pub const ACCOUNTS: [Account; 4] = [
     },
     Account {
         name: "Peruzzo",
+        key: carts::PERUZZO,
         url: "https://www.compreperuzzo.com.br/pelotas",
         login: "https://www.compreperuzzo.com.br/pelotas/conta/login",
         stores: &[StoreId::Peruzzo],
@@ -69,6 +76,7 @@ pub const ACCOUNTS: [Account; 4] = [
     },
     Account {
         name: "Stok Center",
+        key: carts::STOK,
         url: stok::HOST,
         login: "https://www.stokonline.com.br/login",
         stores: &[StoreId::StokCenter],
@@ -79,18 +87,15 @@ pub const ACCOUNTS: [Account; 4] = [
 ];
 
 impl Account {
-    /// Opens the store and checks whether somebody is signed in.
+    /// Opens the store in Chrome and checks whether somebody is signed in there.
     pub fn is_signed_in(&self, browser: &mut Browser) -> Result<bool> {
         browser.go(self.url)?;
         browser.signed_in(self.check, self.renew)
     }
 
-    /// Copies the sign-in from one Chrome to the other, for example from the user's own Chrome to the one of this tool.
-    /// Returns whether the store accepts it there. The sign-in goes nowhere else.
-    pub fn copy_session(&self, from: &mut Browser, to: &mut Browser) -> Result<bool> {
-        let cookies = from.cookies(self.url, self.session)?;
-        to.set_cookies(cookies)?;
-        self.is_signed_in(to)
+    /// Saves the cookies of the store from this Chrome, so that later commands need no browser.
+    pub fn save(&self, browser: &mut Browser, sessions: &Sessions) -> Result<()> {
+        sessions.save(self.key, &browser.cookies(self.url, self.session)?)
     }
 
     /// Shows the login page and waits until the user signed in there. Returns false when the time is over.

@@ -5,7 +5,7 @@ use groceries::{
     approval::FillState,
     browser::Browser,
     candidates::{self, Match},
-    carts::{GuanabaraCart, NicoliniCart, PeruzzoCart, StokCart, TreichelCart},
+    carts::{self, GuanabaraCart, NicoliniCart, PeruzzoCart, StokCart, TreichelCart},
     catalog::Catalog,
     compare::{Comparison, Gap, Order, Plan, active_clubs},
     db::{Db, now},
@@ -16,16 +16,14 @@ use groceries::{
     money::Money,
     optimize::Delivery,
     product::{Product, StoreId},
-    refresh, setup,
-    site::Site,
+    refresh,
+    session::Sessions,
+    setup,
+    site::{Actions, Site},
     specs,
     store::{
-        CatalogSource, LiveSource, SingleSource,
-        guanabara::{Guanabara, GuanabaraLive},
-        nicolini::Nicolini,
-        peruzzo::Peruzzo,
-        stok::{Stok, StokCatalog},
-        treichel::Treichel,
+        CatalogSource, SingleSource, guanabara::Guanabara, nicolini::Nicolini, peruzzo::Peruzzo,
+        stok::Stok, treichel::Treichel,
     },
     table::table,
 };
@@ -73,7 +71,7 @@ enum Command {
         /// Search only these stores
         #[arg(long = "store")]
         stores: Vec<StoreId>,
-        /// Do not open Chrome. Guanabara then has names but often no prices
+        /// Do not ask the stores. Guanabara then has names but often no prices
         #[arg(long)]
         offline: bool,
         #[arg(long)]
@@ -161,7 +159,7 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
-    /// Open the login page of a store in Chrome, and wait until you signed in there
+    /// Sign in to a store. Opens its login page in Chrome only when the saved sign-in does not work
     Login {
         store: StoreId,
         /// Wait this many minutes
@@ -176,9 +174,13 @@ enum Command {
     },
 }
 
-fn source(store: StoreId) -> Box<dyn CatalogSource> {
-    let http = Client::new(Duration::from_millis(750));
-    match store {
+fn client() -> Client {
+    Client::new(Duration::from_millis(750))
+}
+
+fn source(store: StoreId) -> Result<Box<dyn CatalogSource>> {
+    let http = client();
+    Ok(match store {
         StoreId::Treichel => Box::new(Treichel { http }),
         StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida => Box::new(Guanabara {
             http,
@@ -186,10 +188,11 @@ fn source(store: StoreId) -> Box<dyn CatalogSource> {
         }),
         StoreId::Nicolini => Box::new(Nicolini { http }),
         StoreId::Peruzzo => Box::new(Peruzzo { http }),
-        StoreId::StokCenter => Box::new(StokCatalog {
-            open: || open_browser(None),
+        StoreId::StokCenter => Box::new(Stok {
+            http,
+            cookies: sessions()?.get(carts::STOK)?,
         }),
-    }
+    })
 }
 
 /// The folder for the database and the Chrome profile. Carts live here, so it is not the cache folder.
@@ -201,11 +204,16 @@ fn data_folder() -> Result<PathBuf> {
         .ok_or_else(|| Error::input("cannot find your home folder. Set XDG_DATA_HOME"))
 }
 
-/// Opens a tab in the Chrome window of this tool, or in the Chrome at GROCERIES_CHROME_URL.
-fn open_browser(host: Option<&str>) -> Result<Browser> {
+/// The sign-ins of the stores.
+fn sessions() -> Result<Sessions> {
+    Ok(Sessions::new(data_folder()?.join("sessions.json")))
+}
+
+/// Opens a tab for a sign-in, in the Chrome window of this tool or in the Chrome at GROCERIES_CHROME_URL.
+fn open_browser() -> Result<Browser> {
     match other_chrome() {
         Some(address) => Browser::attach(&address),
-        None => own_browser(host),
+        None => Browser::open(&data_folder()?.join("chrome")),
     }
 }
 
@@ -214,11 +222,6 @@ fn other_chrome() -> Option<String> {
     env::var("GROCERIES_CHROME_URL")
         .ok()
         .filter(|address| !address.is_empty())
-}
-
-/// The Chrome of this tool. Its profile keeps the sign-ins.
-fn own_browser(host: Option<&str>) -> Result<Browser> {
-    Browser::open_for(&data_folder()?.join("chrome"), host)
 }
 
 fn sync(db: &Db, stores: Vec<StoreId>) -> Result<()> {
@@ -235,8 +238,8 @@ fn sync(db: &Db, stores: Vec<StoreId>) -> Result<()> {
     };
     let sources: Vec<_> = stores
         .iter()
-        .map(|store| (*store, source(*store)))
-        .collect();
+        .map(|store| Ok((*store, source(*store)?)))
+        .collect::<Result<_>>()?;
     let failed = thread::scope(|scope| {
         let jobs: Vec<_> = sources
             .iter()
@@ -281,7 +284,7 @@ fn stores(db: &Db) -> Result<()> {
             .catalog_age(store)?
             .map_or("-".into(), |age| format!("{} days", age.as_secs() / 86400));
         let prices = if store.is_live() {
-            "live, in Chrome"
+            "live, for each search"
         } else {
             "in the catalogue"
         };
@@ -296,33 +299,52 @@ fn stores(db: &Db) -> Result<()> {
     Ok(())
 }
 
-/// Asks the live shops for each term. A shop that fails is left out, and the others go on.
-fn read_live(db: &Db, terms: &[String], stores: &[StoreId]) -> Result<Vec<Product>> {
-    let mut found = Vec::new();
-    if stores.is_empty() {
-        return Ok(found);
-    }
-    let mut browser = open_browser(None)?;
+/// Reads the prices of the products that could fit, at the stores whose catalogue has none. A store that fails is
+/// left out, and the others go on.
+fn read_live(db: &Db, terms: &[String], limit: usize, stores: &[StoreId]) -> Result<()> {
+    let mut catalogs = BTreeMap::new();
     for &store in stores {
-        for term in terms {
-            let result = GuanabaraLive {
-                browser: &mut browser,
-                branch: store,
-            }
-            .search(term);
-            match result {
-                Ok(mut products) => {
-                    db.save_live(&mut products)?;
-                    found.append(&mut products);
-                }
-                Err(error) => {
-                    eprintln!("{store}: {error}. The list has no live prices of this store");
-                    break;
-                }
-            }
+        catalogs.insert(store, Catalog::new(db.catalog(store)?));
+    }
+    let mut wanted: BTreeMap<StoreId, BTreeMap<String, Product>> = BTreeMap::new();
+    for term in terms {
+        // Many names of the catalogue are not on sale today, so this asks for more than the list shows.
+        for (store, found) in candidates::find(db, &catalogs, term, limit.saturating_mul(2))? {
+            let products = found
+                .into_iter()
+                .map(|c| (c.product.sku.clone(), c.product));
+            wanted.entry(store).or_default().extend(products);
         }
     }
-    Ok(found)
+    thread::scope(|scope| {
+        let jobs: Vec<_> = wanted
+            .iter()
+            .map(|(&branch, known)| {
+                let job = scope.spawn(move || {
+                    let skus: Vec<&str> = known.keys().map(String::as_str).collect();
+                    let http = client();
+                    let on_sale = Guanabara { http, branch }.prices(&skus)?;
+                    let mut now: BTreeMap<&str, Product> = known
+                        .iter()
+                        .map(|(sku, product)| (sku.as_str(), refresh::not_sold(product)))
+                        .collect();
+                    for product in on_sale {
+                        if let Some(entry) = now.get_mut(product.sku.as_str()) {
+                            *entry = product;
+                        }
+                    }
+                    db.save_live(&mut now.into_values().collect::<Vec<_>>())
+                });
+                (branch, job)
+            })
+            .collect();
+        for (store, job) in jobs {
+            if let Err(error) = job.join().expect("the job does not panic") {
+                eprintln!("{store}: {error}. The list has no live prices of this store");
+            }
+        }
+    });
+    Ok(())
 }
 
 fn find(
@@ -338,7 +360,7 @@ fn find(
         .into_iter()
         .filter(|s| s.is_live() && wanted(s) && !offline)
         .collect();
-    read_live(db, terms, &live)?;
+    read_live(db, terms, limit, &live)?;
     let mut catalogs = BTreeMap::new();
     for store in StoreId::ALL.into_iter().filter(wanted) {
         catalogs.insert(store, Catalog::new(db.catalog(store)?));
@@ -397,7 +419,6 @@ fn find(
     Ok(())
 }
 
-/// Splits "leite 1l:6". A text without a number after the last colon is a name with quantity 1.
 fn refresh_prices(db: &Db, wanted: &[StoreId]) -> Result<()> {
     let mut stores = Vec::new();
     for store in StoreId::ALL {
@@ -411,43 +432,18 @@ fn refresh_prices(db: &Db, wanted: &[StoreId]) -> Result<()> {
             "no line of the cart has a product at these stores yet",
         ));
     }
-    let (live, catalog): (Vec<StoreId>, Vec<StoreId>) =
-        stores.into_iter().partition(|store| store.needs_browser());
-    let mut results = Vec::new();
-    thread::scope(|scope| {
-        let jobs: Vec<_> = catalog
-            .iter()
-            .map(|&store| {
-                (
-                    store,
-                    scope.spawn(move || refresh::refresh(db, store, single_source(store).as_mut())),
-                )
+    let results: Vec<_> = thread::scope(|scope| {
+        let jobs: Vec<_> = stores
+            .into_iter()
+            .map(|store| {
+                let job = scope
+                    .spawn(move || refresh::refresh(db, store, single_source(store)?.as_mut()));
+                (store, job)
             })
             .collect();
-        // These stores use the same tab, so they take turns.
-        if !live.is_empty() {
-            match open_browser(None) {
-                Ok(mut browser) => {
-                    for &store in &live {
-                        let result = if store == StoreId::StokCenter {
-                            Stok::open(&mut browser)
-                                .and_then(|mut source| refresh::refresh(db, store, &mut source))
-                        } else {
-                            let mut source = GuanabaraLive {
-                                browser: &mut browser,
-                                branch: store,
-                            };
-                            refresh::refresh(db, store, &mut source)
-                        };
-                        results.push((store, result));
-                    }
-                }
-                Err(error) => results.push((live[0], Err(error))),
-            }
-        }
-        for (store, job) in jobs {
-            results.push((store, job.join().expect("the job does not panic")));
-        }
+        jobs.into_iter()
+            .map(|(store, job)| (store, job.join().expect("the job does not panic")))
+            .collect()
     });
     let mut failed = 0;
     for (store, result) in results {
@@ -479,18 +475,21 @@ fn refresh_prices(db: &Db, wanted: &[StoreId]) -> Result<()> {
     }
 }
 
-fn single_source(store: StoreId) -> Box<dyn SingleSource> {
-    let http = Client::new(Duration::from_millis(750));
-    match store {
+fn single_source(store: StoreId) -> Result<Box<dyn SingleSource>> {
+    let http = client();
+    Ok(match store {
         StoreId::Treichel => Box::new(Treichel { http }),
         StoreId::Nicolini => Box::new(Nicolini { http }),
         StoreId::Peruzzo => Box::new(Peruzzo { http }),
-        StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida | StoreId::StokCenter => {
-            unreachable!("this store needs the browser")
-        }
-    }
+        StoreId::StokCenter => Box::new(Stok {
+            http,
+            cookies: sessions()?.get(carts::STOK)?,
+        }),
+        branch => Box::new(Guanabara { http, branch }),
+    })
 }
 
+/// Splits "leite 1l:6". A text without a number after the last colon is a name with quantity 1.
 fn split_quantity(text: &str) -> Result<(&str, u32)> {
     match text.rsplit_once(':') {
         Some((name, quantity))
@@ -639,7 +638,7 @@ fn address(db: &Db, cep: Option<String>, neighbourhood: Option<String>) -> Resul
     if let Some(name) = neighbourhood {
         db.set_neighbourhood(&name)?;
     }
-    let http = Client::new(Duration::from_millis(750));
+    let http = client();
     let mut fees = Vec::new();
     if let Some(cep) = db.cep()? {
         let answer = sample(db, StoreId::Treichel)
@@ -863,9 +862,29 @@ fn serve(db: &Db) -> Result<()> {
         .open(&path)?;
     writeln!(file, "{} {secret}", site.port())?;
     drop(file);
-    let result = site.run(db);
+    let sessions = sessions()?;
+    let result = site.run(
+        db,
+        &Actions {
+            approved: &start_fill,
+            link: &|store| carts::link(&sessions, store),
+        },
+    );
     let _ = fs::remove_file(&path);
     result
+}
+
+/// Fills the carts of the approved plan in the background. The page shows how far it is.
+fn start_fill() -> Result<()> {
+    let mut job = process::Command::new(env::current_exe()?)
+        .arg("fill")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    thread::spawn(move || job.wait());
+    Ok(())
 }
 
 /// The port and the secret of a site that answers.
@@ -933,10 +952,12 @@ fn close_site() -> Result<bool> {
 }
 
 fn run_setup(db: &Db, check: bool) -> Result<()> {
+    let (http, sessions) = (client(), sessions()?);
+    let is_signed_in =
+        |account: &setup::Account| carts::is_signed_in(&http, &sessions, account.stores[0]);
     if check {
-        let mut browser = open_browser(None)?;
         for account in &setup::ACCOUNTS {
-            let state = if account.is_signed_in(&mut browser)? {
+            let state = if is_signed_in(account)? {
                 "signed in"
             } else {
                 "not signed in"
@@ -968,19 +989,28 @@ fn run_setup(db: &Db, check: bool) -> Result<()> {
         db.set_neighbourhood(&name)?;
     }
     println!();
-    let mut browser = open_browser(None)?;
+    let mut browser = None;
     for account in &setup::ACCOUNTS {
         let signed_in = setup::sign_in(account.name, &mut input, &mut output, || {
-            account.is_signed_in(&mut browser)
+            if is_signed_in(account)? {
+                return Ok(true);
+            }
+            let browser = match &mut browser {
+                Some(browser) => browser,
+                None => browser.insert(open_browser()?),
+            };
+            account.is_signed_in(browser)?;
+            // The cookies of a visitor are useful too: Stok Center shows its prices with them.
+            account.save(browser, &sessions)?;
+            is_signed_in(account)
         })?;
         if signed_in {
             // The rest of the setup works without this fee.
-            if let Err(error) = read_account(db, account.stores, &mut browser) {
+            if let Err(error) = read_account(db, account.stores) {
                 eprintln!("{}: {error}", account.name);
             }
         }
     }
-    // A clean exit of Chrome saves the sign-in.
     drop(browser);
     println!();
     sync(db, Vec::new())?;
@@ -995,50 +1025,48 @@ fn login(db: &Db, store: StoreId, wait: u64) -> Result<()> {
         println!("{store} needs no account.");
         return Ok(());
     };
-    let mut browser = open_browser(None)?;
-    if !account.is_signed_in(&mut browser)? {
-        println!(
-            "Sign in to {} or create an account in the Chrome window. This command goes on by itself.",
-            account.name
-        );
-        if !account.wait_for_sign_in(&mut browser, Duration::from_secs(wait * 60))? {
-            return Err(Error::input(format!(
-                "nobody signed in to {} in {wait} minutes",
+    let (http, sessions) = (client(), sessions()?);
+    // Another Chrome can have a newer sign-in, so the user who names one always gets it.
+    if other_chrome().is_some() || !carts::is_signed_in(&http, &sessions, store)? {
+        let mut browser = open_browser()?;
+        if !account.is_signed_in(&mut browser)? {
+            println!(
+                "Sign in to {} or create an account in the Chrome window. This command goes on by itself.",
+                account.name
+            );
+            if !account.wait_for_sign_in(&mut browser, Duration::from_secs(wait * 60))? {
+                return Err(Error::input(format!(
+                    "nobody signed in to {} in {wait} minutes",
+                    account.name
+                )));
+            }
+        }
+        account.save(&mut browser, &sessions)?;
+        drop(browser);
+        if !carts::is_signed_in(&http, &sessions, store)? {
+            return Err(Error::data(format!(
+                "{} does not take the sign-in outside Chrome",
                 account.name
             )));
         }
     }
-    println!("{}: signed in.", account.name);
-    if other_chrome().is_some() {
-        // The other Chrome can be closed later, so this tool keeps a sign-in of its own.
-        if account.copy_session(&mut browser, &mut own_browser(None)?)? {
-            println!(
-                "This computer keeps the sign-in. The next commands work without the other Chrome."
-            );
-        } else {
-            eprintln!(
-                "{}: the sign-in works only in the other Chrome. Run groceries login {store} without GROCERIES_CHROME_URL",
-                account.name
-            );
-        }
-    }
-    read_account(db, account.stores, &mut browser)
+    println!(
+        "{}: signed in. The next commands need no browser.",
+        account.name
+    );
+    read_account(db, account.stores)
 }
 
 /// Saves what only the account of the user shows: the fee for its address, and the club prices.
-fn read_account(db: &Db, stores: &[StoreId], browser: &mut Browser) -> Result<()> {
+fn read_account(db: &Db, stores: &[StoreId]) -> Result<()> {
+    let (http, sessions) = (client(), sessions()?);
     for &store in stores {
         let (delivery, arrives) = match store {
-            StoreId::Peruzzo => (PeruzzoCart::open(browser)?.delivery(None)?, None),
-            StoreId::StokCenter => StokCart::open(browser)?.delivery(1)?,
+            StoreId::Peruzzo => (PeruzzoCart::open(&http, &sessions)?.delivery(None)?, None),
+            StoreId::StokCenter => StokCart::open(&http, &sessions)?.delivery(1)?,
             // Their fees depend on the area in the settings, and not on an account.
             StoreId::Treichel | StoreId::Nicolini => continue,
-            StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida => {
-                match GuanabaraCart::open(browser, store)?.delivery()? {
-                    Some(found) => found,
-                    None => return Err(Error::data("the page of Guanabara lost the sign-in")),
-                }
-            }
+            branch => GuanabaraCart::open(&http, &sessions, branch)?.delivery()?,
         };
         db.set_delivery(store, &delivery)?;
         // An old time is worse than none, so this also clears it.
@@ -1063,24 +1091,21 @@ fn read_account(db: &Db, stores: &[StoreId], browser: &mut Browser) -> Result<()
 
 fn fill_carts(db: &Db, wait: u64) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(wait * 60);
-    let plan = loop {
-        if let Some(plan) = db.approved()? {
-            break plan;
-        }
+    while db.approved()?.is_none() {
         if Instant::now() >= deadline {
             return Err(Error::input(
                 "the user approved no plan. Run groceries open, and ask the user to click the button on the page",
             ));
         }
         thread::sleep(Duration::from_secs(1));
-    };
-    // Two runs at once could change each other's products without a message. spec/Cart.tla shows how.
-    let lock = File::create(data_folder()?.join("fill.lock"))?;
-    if lock.try_lock().is_err() {
-        return Err(Error::input(
-            "another groceries fill is running. Wait until it ends",
-        ));
     }
+    // Two runs at once could change each other's products without a message. spec/Cart.tla shows how.
+    // The page starts a run too, so this one waits for it. A second run finds the products and changes nothing.
+    let lock = File::create(data_folder()?.join("fill.lock"))?;
+    lock.lock()?;
+    let plan = db
+        .approved()?
+        .ok_or_else(|| Error::input("the approval ended, because the order changed"))?;
     let lines = db.lines()?;
     let product = |id: i64, store: StoreId| {
         lines
@@ -1114,33 +1139,20 @@ fn fill_carts(db: &Db, wait: u64) -> Result<()> {
             plan.orders.len()
         )));
     }
-    println!("Every cart is open in the Chrome window. Nothing is ordered until the user pays.");
+    println!(
+        "Every cart is ready. The page has a link to each one. Nothing is ordered until the user pays."
+    );
     Ok(())
 }
 
 fn fill_cart(db: &Db, order: &Order, items: &[Item]) -> Result<String> {
-    let host = match order.store {
-        StoreId::Treichel => "delivery.atacadotreichel.com.br",
-        StoreId::Nicolini => "pelotas.supernicolini.com.br",
-        StoreId::Peruzzo => "www.compreperuzzo.com.br",
-        StoreId::StokCenter => "www.stokonline.com.br",
-        _ => "smguanabaraonline.com.br",
-    };
-    let mut browser = open_browser(Some(host))?;
-    let result = fill_and_show(db, &mut browser, order, items);
-    // The user goes on in this window. After a failure, the user can see what happened.
-    browser.leave_open();
-    result
-}
-
-fn fill_and_show(db: &Db, browser: &mut Browser, order: &Order, items: &[Item]) -> Result<String> {
-    let http = Client::new(Duration::from_millis(750));
+    let (http, sessions) = (&client(), &sessions()?);
     let mut cart: Box<dyn Cart + '_> = match order.store {
-        StoreId::Treichel => Box::new(TreichelCart::open(browser, http, db.cep()?)?),
-        StoreId::Nicolini => Box::new(NicoliniCart::open(browser, db.neighbourhood()?)?),
-        StoreId::Peruzzo => Box::new(PeruzzoCart::open(browser)?),
-        StoreId::StokCenter => Box::new(StokCart::open(browser)?),
-        branch => Box::new(GuanabaraCart::open(browser, branch)?),
+        StoreId::Treichel => Box::new(TreichelCart::open(http, sessions, db.cep()?)?),
+        StoreId::Nicolini => Box::new(NicoliniCart::open(http, sessions, db.neighbourhood()?)?),
+        StoreId::Peruzzo => Box::new(PeruzzoCart::open(http, sessions)?),
+        StoreId::StokCenter => Box::new(StokCart::open(http, sessions)?),
+        branch => Box::new(GuanabaraCart::open(http, sessions, branch)?),
     };
     let mut message = fill::fill(cart.as_mut(), items)?;
     match (cart.fee(items), order.delivery) {
@@ -1151,7 +1163,6 @@ fn fill_and_show(db: &Db, browser: &mut Browser, order: &Order, items: &[Item]) 
         _ => message += " Check the delivery fee before you pay.",
     }
     message += cart.advice();
-    cart.show()?;
     Ok(message)
 }
 

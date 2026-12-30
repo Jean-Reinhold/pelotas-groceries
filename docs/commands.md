@@ -12,10 +12,10 @@ groceries sync             # download catalogues that are older than 7 days
 groceries stores           # products and age of each catalogue
 ```
 
-The tool opens its own Chrome window. To use a Chrome where you are already signed in, start that Chrome for programs and give its address. It must be on your computer:
+Only a sign-in opens Chrome. To take a sign-in from a Chrome where you are already signed in, start that Chrome for programs and give its address. It must be on your computer:
 
 ```bash
-GROCERIES_CHROME_URL=http://127.0.0.1:9222 groceries fill
+GROCERIES_CHROME_URL=http://127.0.0.1:9222 groceries login peruzzo
 ```
 
 ## Write the list
@@ -57,7 +57,7 @@ groceries club nicolini
 groceries refresh          # read the prices of the chosen products again
 groceries compare --all
 groceries open             # the page in your browser
-groceries fill --wait 10   # fill the approved plan. Waits 10 minutes for the approval
+groceries fill --wait 10   # fill the approved plan and print the result. The button on the page also starts it
 groceries close
 ```
 

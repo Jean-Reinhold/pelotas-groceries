@@ -45,6 +45,14 @@ pub struct Site {
     secret: String,
 }
 
+/// What the page starts outside the database.
+pub struct Actions<'a> {
+    /// Runs after the user approved a plan.
+    pub approved: &'a dyn Fn() -> Result<()>,
+    /// The address of the filled cart of a store.
+    pub link: &'a dyn Fn(StoreId) -> Result<String>,
+}
+
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name, value).expect("the header is valid")
 }
@@ -199,14 +207,14 @@ impl Site {
     }
 
     /// Answers until a command closes the site, or until nobody uses it.
-    pub fn run(&self, db: &Db) -> Result<()> {
+    pub fn run(&self, db: &Db, actions: &Actions) -> Result<()> {
         let mut last = Instant::now();
         while last.elapsed() < IDLE {
             let Some(request) = self.server.recv_timeout(Duration::from_secs(5))? else {
                 continue;
             };
             last = Instant::now();
-            if self.answer(request, db) {
+            if self.answer(request, db, actions) {
                 break;
             }
         }
@@ -214,7 +222,7 @@ impl Site {
     }
 
     /// Returns true when the request closes the site.
-    fn answer(&self, mut request: Request, db: &Db) -> bool {
+    fn answer(&self, mut request: Request, db: &Db, actions: &Actions) -> bool {
         let value = |name: &'static str| {
             request
                 .headers()
@@ -225,11 +233,12 @@ impl Site {
         // Another website can point its own name at this computer. Its requests carry that name.
         let local = value("Host").is_some_and(|host| host == format!("127.0.0.1:{}", self.port));
         let (method, path) = (request.method().clone(), request.url().to_string());
-        let (mut status, mut kind, mut body, mut close) = (
+        let (mut status, mut kind, mut body, mut close, mut location) = (
             404,
             "text/plain; charset=utf-8",
             String::from("not found"),
             false,
+            None,
         );
         if !local {
             (status, body) = (403, "forbidden".into());
@@ -258,7 +267,14 @@ impl Site {
             (status, body) = if !own {
                 (403, json!({"message": "forbidden"}).to_string())
             } else {
-                match decide(db, &path, &text) {
+                let decided = decide(db, &path, &text).and_then(|()| {
+                    if path == "/approve" {
+                        (actions.approved)()
+                    } else {
+                        Ok(())
+                    }
+                });
+                match decided {
                     Ok(()) => (200, "{}".into()),
                     Err(error) => (409, json!({"message": error.to_string()}).to_string()),
                 }
@@ -269,21 +285,34 @@ impl Site {
                 Ok(data) => (200, data.to_string()),
                 Err(error) => (500, json!({"message": error.to_string()}).to_string()),
             };
+        } else if let Some(store) = path.strip_prefix("/cart/")
+            && method == Method::Get
+            && let Ok(store) = store.parse::<StoreId>()
+        {
+            // The address can open the cart of the user, so the data of the page does not have it.
+            match (actions.link)(store) {
+                Ok(url) => (status, body, location) = (303, String::new(), Some(url)),
+                Err(error) => (status, body) = (409, error.to_string()),
+            }
         } else if let Some((_, file_kind, file)) = FILES
             .iter()
             .find(|(name, ..)| method == Method::Get && *name == path)
         {
             (status, kind, body) = (200, file_kind, file.to_string());
         }
-        let response = Response::from_string(body)
+        let mut response = Response::from_string(body)
             .with_status_code(status)
             .with_header(header("Content-Type", kind))
             .with_header(header("Cache-Control", "no-store"))
             .with_header(header("X-Content-Type-Options", "nosniff"))
+            .with_header(header("Referrer-Policy", "no-referrer"))
             .with_header(header(
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             ));
+        if let Some(url) = location {
+            response.add_header(header("Location", &url));
+        }
         let _ = request.respond(response);
         close
     }
@@ -293,7 +322,27 @@ impl Site {
 mod tests {
     use super::*;
     use crate::product::Product;
-    use std::{io::Write, net::TcpStream, thread};
+    use std::{
+        io::Write,
+        net::TcpStream,
+        sync::atomic::{AtomicU32, Ordering},
+        thread,
+    };
+
+    /// Runs the site and counts how often it starts to fill.
+    fn run(site: &Site, db: &Db, fills: &AtomicU32) {
+        let actions = Actions {
+            approved: &|| {
+                fills.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            },
+            link: &|store| match store {
+                StoreId::Treichel => Ok("https://store.example/?id=1#/cart".into()),
+                _ => Err(Error::input("no cart yet")),
+            },
+        };
+        site.run(db, &actions).unwrap();
+    }
 
     fn ask(port: u16, method: &str, path: &str, host: &str, body: &str) -> (u16, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -310,16 +359,25 @@ mod tests {
         let port = site.port();
         let local = format!("127.0.0.1:{port}");
         thread::scope(|scope| {
-            let running = scope.spawn(|| site.run(&db));
+            let running = scope.spawn(|| run(&site, &db, &AtomicU32::new(0)));
             for path in ["/", "/app.js", "/style.css", "/data"] {
                 assert_eq!(ask(port, "GET", path, &local, "").0, 200, "{path}");
             }
             assert!(ask(port, "GET", "/data", &local, "").1.contains("empty"));
             assert_eq!(ask(port, "GET", "/../Cargo.toml", &local, "").0, 404);
             assert_eq!(ask(port, "GET", "/data", "evil.example", "").0, 403);
+            let (status, answer) = ask(port, "GET", "/cart/treichel", &local, "");
+            assert_eq!(status, 303);
+            assert!(answer.contains("Location: https://store.example/?id=1#/cart"));
+            assert_eq!(ask(port, "GET", "/cart/peruzzo", &local, "").0, 409);
+            assert_eq!(ask(port, "GET", "/cart/other", &local, "").0, 404);
+            assert_eq!(
+                ask(port, "GET", "/cart/treichel", "evil.example", "").0,
+                403
+            );
             assert_eq!(ask(port, "POST", "/close", &local, "guess").0, 403);
             assert_eq!(ask(port, "POST", "/close", &local, "secret").0, 200);
-            running.join().unwrap().unwrap();
+            running.join().unwrap();
         });
     }
 
@@ -371,13 +429,16 @@ mod tests {
             )
             .0
         };
+        let fills = AtomicU32::new(0);
         thread::scope(|scope| {
-            scope.spawn(|| site.run(&db));
+            scope.spawn(|| run(&site, &db, &fills));
             assert_eq!(approve("https://evil.example", 489), 403);
             assert_eq!(ask(port, "POST", "/approve", &local, "{}").0, 403);
             assert_eq!(approve(&format!("http://{local}"), 1), 409);
             assert!(db.approved().unwrap().is_none());
+            assert_eq!(fills.load(Ordering::Relaxed), 0);
             assert_eq!(approve(&format!("http://{local}"), 489), 200);
+            assert_eq!(fills.load(Ordering::Relaxed), 1);
             assert!(db.approved().unwrap().is_some());
             ask(port, "POST", "/close", &local, "secret");
         });

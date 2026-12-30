@@ -14,11 +14,11 @@ It compares [Treichel](https://delivery.atacadotreichel.com.br), [Guanabara](htt
 2. The agent picks an equal product at each store. The tool refuses a product with another size, ply or kind, unless you accept the difference.
 3. A page on your computer shows every price, the cheapest plan, and orders split over several stores.
 4. You change quantities, stores and delivery fees on the page, and click **Ready, fill my cart**.
-5. The tool fills one cart per store in a Chrome window. You check them and pay.
+5. The tool fills one cart per store in a few seconds, without a browser. You open each cart from the page, check it and pay.
 
 ## Install
 
-You need Rust 1.89 or later, and Google Chrome for Guanabara, Stok Center and for filling carts.
+You need Rust 1.89 or later, and Google Chrome to sign in to the stores.
 
 ```bash
 git clone https://github.com/Jean-Reinhold/pelotas-groceries.git
@@ -46,14 +46,14 @@ It asks for your postal code and neighbourhood, lets you sign in to the stores, 
 | Store | Prices | Delivery fee | Fill the cart |
 |---|---|---|---|
 | Treichel | Catalogue | Read for your postal code | Yes. After a sign-in, the cart has your address |
-| Guanabara | Live, in Chrome | Read for the address of your account after you sign in, or assumed | Yes |
+| Guanabara | Live, for each search | Read for the address of your account after you sign in, or assumed | Yes, after you sign in |
 | Nicolini | Catalogue | Read for your neighbourhood | Yes |
 | Peruzzo | Catalogue | Read for the address of your account | Yes, after you sign in |
-| Stok Center | Catalogue, read in Chrome | Read for the address of your account | Yes, after you sign in |
+| Stok Center | Catalogue, after you sign in | Read for the address of your account | Yes, after you sign in |
 
 ## Your data
 
-Your list, your postal code and your store sign-ins stay in `~/.local/share/groceries`, which only your user can read. You type passwords only on the pages of the stores. A sign-in stays in the Chrome profile in that folder, so you sign in once. To remove all sign-ins, delete the `chrome` folder there. Treichel gets your postal code to calculate the fee.
+Your list, your postal code and your store sign-ins stay in `~/.local/share/groceries`, which only your user can read. You type passwords only on the pages of the stores. A sign-in stays in that folder, so you sign in once. To remove all sign-ins, delete `sessions.json` and the `chrome` folder there. Treichel gets your postal code to calculate the fee.
 
 ## Documentation
 

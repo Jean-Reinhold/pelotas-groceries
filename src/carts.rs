@@ -1,118 +1,186 @@
-//! The carts of the stores in the Chrome window of this tool.
+//! The carts of the stores, through the same requests that their own pages send.
 //!
-//! These scripts call only the cart. No script here opens a checkout step or sends an address.
+//! These requests call only the cart. None of them opens a checkout step or sends an address.
 
 use crate::{
-    browser::Browser,
     delivery,
     error::{Error, Result},
     fill::{Cart, Held, HeldItems, Item},
-    http::Http,
+    http::{Http, Request},
     money::Money,
     optimize::Delivery,
     product::StoreId,
-    store::{
-        guanabara::{choose_branch, shop_id},
-        peruzzo::RENEW,
-        stok,
-    },
+    session::{Cookies, Sessions, header, renew},
+    store::{guanabara, stok},
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use regex::Regex;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::sync::LazyLock;
 
-const PATIENCE: Duration = Duration::from_secs(20);
+/// The names of the stores in the file with the sign-ins.
+pub const TREICHEL: &str = "treichel";
+pub const GUANABARA: &str = "guanabara";
+pub const NICOLINI: &str = "nicolini";
+pub const PERUZZO: &str = "peruzzo";
+pub const STOK: &str = "stok-center";
 
-#[derive(Deserialize)]
-struct Row {
-    sku: String,
-    amount: i64,
-    total: Money,
+static TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("<[^>]*>").expect("the pattern is valid"));
+
+fn no_sign_in(store: StoreId) -> Error {
+    Error::input(format!(
+        "nobody is signed in to {store}. Run: groceries login {}",
+        store.slug()
+    ))
 }
 
-/// Adds up the lines of a cart. A store can keep one product in two lines.
-fn held(rows: Vec<Row>) -> HeldItems {
+/// Sends one request. The reason that a store gives for an error becomes a message for the user.
+pub(crate) fn ask(http: &impl Http, request: &Request) -> Result<Value> {
+    let response = http.send(request)?;
+    let (host, status) = (request.host(), response.status);
+    match status {
+        200..=299 => response.json(),
+        401 | 403 | 429 => Err(Error::Refused { host, status }),
+        _ => {
+            let data: Value = response.json().unwrap_or_default();
+            let reason = data["message"]
+                .as_str()
+                .or(data["error"]["message"].as_str())
+                .or(data["errors"][0]["message"].as_str())
+                .or(data["error"].as_str());
+            Err(match reason {
+                Some(text) => Error::data(TAG.replace_all(text, "").replace("&quot;", "\"")),
+                None => Error::Status { host, status },
+            })
+        }
+    }
+}
+
+/// Reads the lines of a cart. A store can keep one product in two lines. LINE gives the SKU, the amount in thousandths
+/// and the total.
+fn held(lines: &Value, line: impl Fn(&Value) -> Option<(String, i64, Money)>) -> Result<HeldItems> {
     let mut cart = HeldItems::new();
-    for row in rows {
-        let entry: &mut Held = cart.entry(row.sku).or_default();
-        entry.amount += row.amount;
-        entry.total += row.total;
+    for item in lines.as_array().into_iter().flatten() {
+        let (sku, amount, total) =
+            line(item).ok_or_else(|| Error::data("cannot read a product in the cart"))?;
+        let entry: &mut Held = cart.entry(sku).or_default();
+        entry.amount += amount;
+        entry.total += total;
     }
-    cart
+    Ok(cart)
 }
 
-/// Runs the body of an async function in the page. An error of the store becomes a message for the user.
-fn ask<T: DeserializeOwned>(browser: &mut Browser, body: &str) -> Result<T> {
-    let mut answer = browser.run(&format!(
-        "(async () => {{
-            const json = async (url, options) => {{
-                const answer = await fetch(url, options), data = await answer.json()
-                if (!answer.ok) throw Error(String(data.message ?? data.error?.message ?? 'HTTP ' + answer.status).replace(/<[^>]*>/g, ''))
-                return data
-            }}
-            try {{ return {{ok: await (async () => {{ {body} }})()}} }} catch (error) {{ return {{error: String(error.message)}} }}
-        }})()"
-    ))?;
-    if let Some(error) = answer["error"].as_str() {
-        return Err(Error::data(error));
+/// Stores write IDs as a text or as a number.
+fn id(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
     }
-    serde_json::from_value(answer["ok"].take())
-        .map_err(|e| Error::data(format!("cannot read the cart: {e}")))
 }
 
-fn ready(browser: &mut Browser, script: &str, store: &str) -> Result<()> {
-    match browser.wait_for(script, PATIENCE)? {
-        Some(_) => Ok(()),
-        None => Err(Error::data(format!(
-            "the cart page of {store} did not load"
-        ))),
-    }
+fn thousandths(value: &Value) -> Option<i64> {
+    Some((value.as_f64()? * 1000.0).round() as i64)
 }
 
 /// Treichel runs on VTEX. Its store has no conditional write. Adding names a SKU and keeps the larger quantity.
 /// Lowering names a line number, so it reads the cart just before. `fill` then compares the whole cart.
 pub struct TreichelCart<'a, H> {
-    browser: &'a mut Browser,
-    http: H,
+    http: &'a H,
+    id: String,
+    has_customer: bool,
     cep: Option<String>,
 }
 
-const TREICHEL_CART: &str = "https://delivery.atacadotreichel.com.br/checkout/#/cart";
+const VTEX: &str = "https://delivery.atacadotreichel.com.br/api/checkout/pub/orderForm";
+/// The cookie with the number of the cart: "__ofid=0123abcd".
+const VTEX_CART: &str = "checkout.vtex.com";
+
+fn vtex_id(cookies: &Cookies) -> Option<&str> {
+    let id = cookies.get(VTEX_CART)?.rsplit('=').next()?;
+    let valid = !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    valid.then_some(id)
+}
 
 impl<'a, H: Http> TreichelCart<'a, H> {
-    pub fn open(browser: &'a mut Browser, http: H, cep: Option<String>) -> Result<Self> {
-        browser.go(TREICHEL_CART)?;
-        ready(browser, "!!window.vtexjs?.checkout?.orderForm", "Treichel")?;
-        Ok(TreichelCart { browser, http, cep })
+    /// Opens the cart of the customer. Without a sign-in, starts a cart for a visitor and keeps its number.
+    pub fn open(http: &'a H, sessions: &Sessions, cep: Option<String>) -> Result<Self> {
+        let known = sessions.get(TREICHEL)?;
+        let known = vtex_id(&known);
+        let url = known.map_or(VTEX.to_string(), |id| format!("{VTEX}/{id}"));
+        let form = ask(http, &Request::get(&url))?;
+        let id = form["orderFormId"]
+            .as_str()
+            .ok_or_else(|| Error::data("Treichel did not give a cart"))?;
+        // The store starts a new cart after an order.
+        if known != Some(id) {
+            sessions.save(
+                TREICHEL,
+                &Cookies::from([(VTEX_CART.into(), format!("__ofid={id}"))]),
+            )?;
+        }
+        Ok(TreichelCart {
+            http,
+            id: id.to_string(),
+            has_customer: !form["clientProfileData"].is_null(),
+            cep,
+        })
+    }
+
+    fn form(&self) -> Result<Value> {
+        ask(self.http, &Request::get(&format!("{VTEX}/{}", self.id)))
     }
 }
 
 impl<H: Http> Cart for TreichelCart<'_, H> {
     fn read(&mut self) -> Result<HeldItems> {
-        let rows = ask(
-            self.browser,
-            "const form = await json('/api/checkout/pub/orderForm')
-            return form.items.filter(item => !item.isGift).map(item => ({sku: item.id, amount: item.quantity * 1000,
-                total: Math.round(item.priceDefinition?.total ?? item.sellingPrice * item.quantity)}))",
-        )?;
-        Ok(held(rows))
+        let mut form = self.form()?;
+        if let Some(items) = form["items"].as_array_mut() {
+            items.retain(|item| item["isGift"] != true);
+        }
+        held(&form["items"], |item| {
+            let quantity = item["quantity"].as_i64()?;
+            let total = item["priceDefinition"]["total"]
+                .as_i64()
+                .or_else(|| Some(item["sellingPrice"].as_i64()? * quantity))?;
+            Some((id(&item["id"])?, quantity * 1000, Money(total)))
+        })
     }
 
     fn change(&mut self, item: &Item, have: i64) -> Result<()> {
-        let (sku, want) = (json!(item.product.sku), item.packs);
-        let raise = have < self.amount(item);
-        ask::<bool>(
-            self.browser,
-            &format!(
-                "const form = await json('/api/checkout/pub/orderForm')
-                const lines = form.items.map((item, index) => ({{...item, index}})).filter(item => item.id === {sku} && !item.isGift)
-                if (lines.length > 1) throw Error('the cart has this product twice. Correct it on the website')
-                const send = (action, change) => json('/api/checkout/pub/orderForm/' + form.orderFormId + action, {{
-                    method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify({{orderItems: [change]}})}})
-                if ({raise}) await send('/items', {{id: {sku}, quantity: {want}, seller: '1'}})
-                else if (lines.length) await send('/items/update', {{index: lines[0].index, quantity: {want}}})
-                return true"
-            ),
+        let sku = item.product.sku.as_str();
+        let (action, change) = if have < self.amount(item) {
+            (
+                "items",
+                json!({"id": sku, "quantity": item.packs, "seller": "1"}),
+            )
+        } else {
+            let form = self.form()?;
+            let lines: Vec<usize> = form["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter(|(_, line)| line["id"] == sku && line["isGift"] != true)
+                .map(|(index, _)| index)
+                .collect();
+            match lines[..] {
+                [] => return Ok(()),
+                [index] => (
+                    "items/update",
+                    json!({"index": index, "quantity": item.packs}),
+                ),
+                _ => {
+                    return Err(Error::data(
+                        "the cart has this product twice. Correct it on the website",
+                    ));
+                }
+            }
+        };
+        let url = format!("{VTEX}/{}/{action}", self.id);
+        ask(
+            self.http,
+            &Request::post(&url, json!({"orderItems": [change]}).to_string()),
         )?;
         Ok(())
     }
@@ -125,68 +193,83 @@ impl<H: Http> Cart for TreichelCart<'_, H> {
             .iter()
             .map(|item| (item.product.sku.as_str(), item.packs))
             .collect();
-        Ok(Some(delivery::treichel(&self.http, cep, &items)?.0.fee))
-    }
-
-    fn show(&mut self) -> Result<()> {
-        self.browser.reload()
+        Ok(Some(delivery::treichel(self.http, cep, &items)?.0.fee))
     }
 }
 
-/// Nicolini runs on WooCommerce.
-pub struct NicoliniCart<'a> {
-    browser: &'a mut Browser,
+/// Nicolini runs on WooCommerce. It has no account here, so every fill starts a new cart. The link hands it over.
+pub struct NicoliniCart<'a, H> {
+    http: &'a H,
+    token: String,
     neighbourhood: Option<String>,
 }
 
-const NICOLINI_API: &str = "/wp-json/wc/store/v1/cart";
+const WOO: &str = "https://pelotas.supernicolini.com.br/wp-json/wc/store/v1/cart";
+const WOO_CART: &str = "cart-token";
 
-impl<'a> NicoliniCart<'a> {
-    pub fn open(browser: &'a mut Browser, neighbourhood: Option<String>) -> Result<Self> {
-        browser.go("https://pelotas.supernicolini.com.br/carrinho/")?;
-        ready(
-            browser,
-            "location.host === 'pelotas.supernicolini.com.br' && document.readyState === 'complete'",
-            "Nicolini",
-        )?;
+impl<'a, H: Http> NicoliniCart<'a, H> {
+    pub fn open(http: &'a H, sessions: &Sessions, neighbourhood: Option<String>) -> Result<Self> {
+        let answer = http.fetch(&Request::get(WOO))?;
+        let token = answer
+            .header("Cart-Token")
+            .ok_or_else(|| Error::data("Nicolini did not start a cart"))?;
+        sessions.save(NICOLINI, &Cookies::from([(WOO_CART.into(), token.into())]))?;
         Ok(NicoliniCart {
-            browser,
+            http,
+            token: token.to_string(),
             neighbourhood,
         })
     }
+
+    fn send(&self, action: &str, change: Option<Value>) -> Result<Value> {
+        ask(
+            self.http,
+            &Request {
+                method: if change.is_some() { "POST" } else { "GET" },
+                url: &format!("{WOO}{action}"),
+                headers: &[("Cart-Token", &self.token)],
+                json: change.map(|change| change.to_string()),
+            },
+        )
+    }
 }
 
-impl Cart for NicoliniCart<'_> {
+impl<H: Http> Cart for NicoliniCart<'_, H> {
     fn advice(&self) -> &'static str {
         " Choose your neighbourhood there, because the store selects another one."
     }
 
     fn read(&mut self) -> Result<HeldItems> {
-        let rows = ask(
-            self.browser,
-            &format!(
-                "const cart = await json('{NICOLINI_API}')
-                return cart.items.map(item => ({{sku: String(item.id), amount: item.quantity * 1000,
-                    total: Number(item.totals.line_total) + Number(item.totals.line_total_tax)}}))"
-            ),
-        )?;
-        Ok(held(rows))
+        held(&self.send("", None)?["items"], |item| {
+            let cents = |name: &str| item["totals"][name].as_str()?.parse::<i64>().ok();
+            Some((
+                id(&item["id"])?,
+                thousandths(&item["quantity"])?,
+                Money(cents("line_total")? + cents("line_total_tax").unwrap_or(0)),
+            ))
+        })
     }
 
     fn change(&mut self, item: &Item, _: i64) -> Result<()> {
-        let (sku, want) = (json!(item.product.sku), item.packs);
-        ask::<bool>(
-            self.browser,
-            &format!(
-                "const answer = await fetch('{NICOLINI_API}'), cart = await answer.json()
-                const line = cart.items.find(item => String(item.id) === {sku})
-                const send = (action, change) => json('{NICOLINI_API}' + action, {{method: 'POST',
-                    headers: {{'Content-Type': 'application/json', Nonce: answer.headers.get('Nonce')}}, body: JSON.stringify(change)}})
-                if (line) await send('/update-item', {{key: line.key, quantity: {want}}})
-                else await send('/add-item', {{id: Number({sku}), quantity: {want}}})
-                return true"
-            ),
-        )?;
+        let sku: u64 = item
+            .product
+            .sku
+            .parse()
+            .map_err(|_| Error::data("the Nicolini SKU is not a number"))?;
+        let cart = self.send("", None)?;
+        let line = cart["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|line| line["id"] == sku));
+        match line {
+            Some(line) => self.send(
+                "/update-item",
+                Some(json!({"key": line["key"], "quantity": item.packs})),
+            )?,
+            None => self.send(
+                "/add-item",
+                Some(json!({"id": sku, "quantity": item.packs})),
+            )?,
+        };
         Ok(())
     }
 
@@ -194,181 +277,209 @@ impl Cart for NicoliniCart<'_> {
         let Some(neighbourhood) = &self.neighbourhood else {
             return Ok(None);
         };
-        let cart: Value = ask(
-            self.browser,
-            &format!("return await json('{NICOLINI_API}')"),
-        )?;
-        delivery::nicolini_fee(&cart, neighbourhood).map(Some)
-    }
-
-    fn show(&mut self) -> Result<()> {
-        self.browser.reload()
+        delivery::nicolini_fee(&self.send("", None)?, neighbourhood).map(Some)
     }
 }
 
 /// Peruzzo keeps the cart with the account, so the user has to be signed in.
-pub struct PeruzzoCart<'a> {
-    browser: &'a mut Browser,
+pub struct PeruzzoCart<'a, H> {
+    http: &'a H,
+    cookies: Cookies,
 }
 
-const PERUZZO: &str = "https://www.compreperuzzo.com.br/pelotas";
-/// The page with the cart. The steps of the checkout come after it.
-const PERUZZO_CART: &str = "https://www.compreperuzzo.com.br/pelotas/checkout/carrinho";
+const MERCAFACIL: &str = "https://www.compreperuzzo.com.br/api/new-web";
+/// The store accepts requests only for its own page.
+const PERUZZO_ORIGIN: (&str, &str) = ("Origin", "https://www.compreperuzzo.com.br");
 
-/// Asks the store in the page. The script asks only for products, amounts and the ID of the address.
-fn peruzzo<T: DeserializeOwned>(browser: &mut Browser, body: &str) -> Result<T> {
-    ask(
-        browser,
-        &format!(
-            "const shop = async (query, variables) => {{
-                const answer = await json('/api/new-web/graphql', {{method: 'POST', headers: {{'Content-Type': 'application/json'}},
-                    body: JSON.stringify({{query, variables: {{storeId: '3', ...variables}}}})}})
-                if (answer.errors) throw Error(answer.errors[0].message)
-                return answer.data
-            }}
-            {body}"
-        ),
-    )
-}
+impl<'a, H: Http> PeruzzoCart<'a, H> {
+    /// Checks the sign-in. The access token lasts a day, so this asks for a new one when the store does not take it.
+    pub fn open(http: &'a H, sessions: &Sessions) -> Result<Self> {
+        let cookies = sessions.get(PERUZZO)?;
+        if cookies.is_empty() {
+            return Err(no_sign_in(StoreId::Peruzzo));
+        }
+        let mut cart = PeruzzoCart { http, cookies };
+        if cart.is_customer()? {
+            return Ok(cart);
+        }
+        let answer = http.send(&Request {
+            headers: &[PERUZZO_ORIGIN, ("Cookie", &header(&cart.cookies))],
+            ..Request::post(&format!("{MERCAFACIL}/session/refresh"), "{}".into())
+        })?;
+        if (200..300).contains(&answer.status) {
+            renew(&mut cart.cookies, &answer);
+            // The old token can stop working now, so save the new one before anything else can fail.
+            sessions.save(PERUZZO, &cart.cookies)?;
+            if cart.is_customer()? {
+                return Ok(cart);
+            }
+        }
+        Err(no_sign_in(StoreId::Peruzzo))
+    }
 
-impl<'a> PeruzzoCart<'a> {
-    pub fn open(browser: &'a mut Browser) -> Result<Self> {
-        browser.go(PERUZZO)?;
-        let signed_in = "location.host === 'www.compreperuzzo.com.br' && fetch('/api/new-web/graphql', {method: 'POST',
-            headers: {'Content-Type': 'application/json'}, body: JSON.stringify({variables: {storeId: '3'},
-            query: 'query Cart($storeId: ID!) { cart(storeId: $storeId) { quantityOfItems } }'})})
-            .then(answer => answer.json()).then(answer => !!answer.data?.cart)";
-        if browser.signed_in(signed_in, Some(RENEW))? {
-            Ok(PeruzzoCart { browser })
-        } else {
-            Err(Error::input(
-                "nobody is signed in to Peruzzo. Run: groceries login peruzzo",
-            ))
+    fn is_customer(&self) -> Result<bool> {
+        let query = "query Cart($storeId: ID!) { cart(storeId: $storeId) { quantityOfItems } }";
+        match self.send(query, json!({})) {
+            Ok(answer) => Ok(!answer["data"]["cart"].is_null()),
+            Err(Error::Refused { status: 401, .. }) => Ok(false),
+            Err(error) => Err(error),
         }
     }
 
+    fn send(&self, query: &str, mut variables: Value) -> Result<Value> {
+        variables["storeId"] = json!("3");
+        ask(
+            self.http,
+            &Request {
+                headers: &[PERUZZO_ORIGIN, ("Cookie", &header(&self.cookies))],
+                ..Request::post(
+                    &format!("{MERCAFACIL}/graphql"),
+                    json!({"query": query, "variables": variables}).to_string(),
+                )
+            },
+        )
+    }
+
+    fn shop(&self, query: &str, variables: Value) -> Result<Value> {
+        graphql(self.send(query, variables)?)
+    }
+
     /// The delivery rule for the address of the account. None as `items` means any order.
-    pub fn delivery(&mut self, items: Option<Money>) -> Result<Delivery> {
-        let answer: Value = peruzzo(
-            self.browser,
-            "const {cart} = await shop('query Cart($storeId: ID!) { cart(storeId: $storeId) { deliveryAddress { id } } }')
-            let addressId = cart?.deliveryAddress?.id
-            if (!addressId) {
-                const {me} = await shop('query Me { me { addresses { id main } } }')
-                addressId = (me.addresses.find(address => address.main) ?? me.addresses[0])?.id
-            }
-            if (!addressId) throw Error('the account has no address. Add one on the website')
-            const {deliverySimulation} = await shop(`query DeliverySimulation($storeId: ID!, $addressId: ID!) {
-                deliverySimulation(storeId: $storeId, addressId: $addressId) { deliveries {
-                    minOrderPrice minValueForFreeDelivery standardPrice deliveryValues { from to price } } } }`, {addressId})
-            return deliverySimulation",
+    pub fn delivery(&self, items: Option<Money>) -> Result<Delivery> {
+        let cart = self.shop(
+            "query Cart($storeId: ID!) { cart(storeId: $storeId) { deliveryAddress { id } } }",
+            json!({}),
         )?;
-        delivery::peruzzo(&answer, items)
+        let mut address = cart["cart"]["deliveryAddress"]["id"].clone();
+        if address.is_null() {
+            let me = self.shop("query Me { me { addresses { id main } } }", json!({}))?;
+            address = main_address(&me["me"]["addresses"], "main")?;
+        }
+        let answer = self.shop(
+            "query DeliverySimulation($storeId: ID!, $addressId: ID!) {
+                deliverySimulation(storeId: $storeId, addressId: $addressId) { deliveries {
+                    minOrderPrice minValueForFreeDelivery standardPrice deliveryValues { from to price } } } }",
+            json!({"addressId": address}),
+        )?;
+        delivery::peruzzo(&answer["deliverySimulation"], items)
     }
 }
 
-impl Cart for PeruzzoCart<'_> {
+/// Takes the data out of a GraphQL answer.
+fn graphql(mut answer: Value) -> Result<Value> {
+    match answer["errors"][0]["message"].as_str() {
+        Some(error) => Err(Error::data(error)),
+        None => Ok(answer["data"].take()),
+    }
+}
+
+/// The ID of the main address, or of the first one.
+fn main_address(addresses: &Value, main: &str) -> Result<Value> {
+    let addresses = addresses.as_array().map_or(&[][..], Vec::as_slice);
+    addresses
+        .iter()
+        .find(|address| address[main] == true || address[main] == 1)
+        .or(addresses.first())
+        .map(|address| address["id"].clone())
+        .ok_or_else(|| Error::data("the account has no address. Add one on the website"))
+}
+
+impl<H: Http> Cart for PeruzzoCart<'_, H> {
     fn amount(&self, item: &Item) -> i64 {
         i64::from(item.packs) * item.weight()
     }
 
     fn read(&mut self) -> Result<HeldItems> {
-        let rows = peruzzo(
-            self.browser,
-            "const {cart} = await shop('query Cart($storeId: ID!) { cart(storeId: $storeId) { cartItems { quantity price product { id } } } }')
-            return (cart?.cartItems ?? []).map(item => ({sku: item.product.id, amount: Math.round(item.quantity * 1000), total: Math.round(item.price * item.quantity * 100)}))",
+        let answer = self.shop(
+            "query Cart($storeId: ID!) { cart(storeId: $storeId) { cartItems { quantity price product { id } } } }",
+            json!({}),
         )?;
-        Ok(held(rows))
+        held(&answer["cart"]["cartItems"], |item| {
+            let total = item["price"].as_f64()? * item["quantity"].as_f64()?;
+            Some((
+                id(&item["product"]["id"])?,
+                thousandths(&item["quantity"])?,
+                Money::from_reais(total),
+            ))
+        })
     }
 
     fn change(&mut self, item: &Item, _: i64) -> Result<()> {
-        let data = json!({"productId": item.product.sku, "quantity": self.amount(item) as f64 / 1000.0, "storeId": "3"});
-        peruzzo::<bool>(
-            self.browser,
-            &format!(
-                "await shop(`mutation AddOrUpdateCartItem($data: AddOrUpdateCartItemInput!) {{
-                    addOrUpdateCartItem(data: $data) {{ cartItem {{ id }} }} }}`, {{data: {data}}})
-                return true"
-            ),
+        let quantity = self.amount(item) as f64 / 1000.0;
+        self.shop(
+            "mutation AddOrUpdateCartItem($data: AddOrUpdateCartItemInput!) {
+                addOrUpdateCartItem(data: $data) { cartItem { id } } }",
+            json!({"data": {"productId": item.product.sku, "quantity": quantity, "storeId": "3"}}),
         )?;
         Ok(())
     }
 
     fn fee(&mut self, items: &[Item]) -> Result<Option<Money>> {
         let order: Money = items.iter().map(|item| item.total).sum();
-        let delivery = self.delivery(Some(order))?;
-        Ok(delivery.cost(order))
-    }
-
-    fn show(&mut self) -> Result<()> {
-        self.browser.go(PERUZZO_CART)
+        Ok(self.delivery(Some(order))?.cost(order))
     }
 }
 
 /// Stok Center keeps the cart with the account, so the user has to be signed in.
-pub struct StokCart<'a> {
-    browser: &'a mut Browser,
+pub struct StokCart<'a, H> {
+    http: &'a H,
+    customer: stok::Visit,
+    addresses: Value,
 }
 
-/// The page with the cart. The checkout comes after it.
-const STOK_CART: &str = "https://www.stokonline.com.br/carrinho";
-
-/// Asks the store in the page, as the customer. The script gives back only products, amounts and delivery services.
-fn stok_shop<T: DeserializeOwned>(browser: &mut Browser, body: &str) -> Result<T> {
-    ask(
-        browser,
-        &format!(
-            "{}
-            const shop = async (url, options) => (await json(url, {{headers: headers('cliente-token'), ...options}})).data
-            {body}",
-            stok::HEADERS
-        ),
-    )
-}
-
-impl<'a> StokCart<'a> {
-    pub fn open(browser: &'a mut Browser) -> Result<Self> {
-        browser.go(stok::HOST)?;
-        if browser.signed_in(stok::SIGNED_IN, None)? {
-            Ok(StokCart { browser })
-        } else {
-            Err(Error::input(
-                "nobody is signed in to Stok Center. Run: groceries login stok-center",
-            ))
+impl<'a, H: Http> StokCart<'a, H> {
+    pub fn open(http: &'a H, sessions: &Sessions) -> Result<Self> {
+        let customer = stok::Visit::customer(&sessions.get(STOK)?)
+            .ok_or_else(|| no_sign_in(StoreId::StokCenter))?;
+        // The store refuses this request from a visitor.
+        match customer.ask(http, stok::ADDRESSES, None) {
+            Ok(mut answer) => Ok(StokCart {
+                http,
+                customer,
+                addresses: answer["data"].take(),
+            }),
+            Err(Error::Refused { status: 401, .. }) => Err(no_sign_in(StoreId::StokCenter)),
+            Err(error) => Err(error),
         }
     }
 
+    fn shop(&self, path: &str, change: Option<Value>) -> Result<Value> {
+        let url = format!("{}{path}", stok::API);
+        Ok(self.customer.ask(self.http, &url, change)?["data"].take())
+    }
+
     /// The fee and the first delivery window for the address of the account, for an order of this many units.
-    pub fn delivery(&mut self, units: u32) -> Result<(Delivery, Option<String>)> {
-        let services: Value = stok_shop(
-            self.browser,
-            &format!(
-                "const addresses = await shop('{}')
-                const address = addresses.find(address => address.principal) ?? addresses[0]
-                if (!address) throw Error('the account has no address. Add one on the website')
-                const services = await shop('{}/compras/checkout/calcular_frete/endereco/' + address.id + '/total_itens/{units}?peso_itens=0&tipo_cliente=1')
-                return services.map(({{frete, retirada_loja, exclusivo_televendas, data_entrega}}) => ({{frete, retirada_loja, exclusivo_televendas, data_entrega}}))",
-                stok::ADDRESSES,
-                stok::API
-            ),
-        )?;
-        delivery::stok(&services)
+    pub fn delivery(&self, units: u32) -> Result<(Delivery, Option<String>)> {
+        let address = id(&main_address(&self.addresses, "principal")?)
+            .ok_or_else(|| Error::data("cannot read the address of the account"))?;
+        delivery::stok(&self.shop(
+            &format!("/compras/checkout/calcular_frete/endereco/{address}/total_itens/{units}?peso_itens=0&tipo_cliente=1"),
+            None,
+        )?)
     }
 }
 
-impl Cart for StokCart<'_> {
+impl<H: Http> Cart for StokCart<'_, H> {
     fn read(&mut self) -> Result<HeldItems> {
-        // A set of products has no product ID of its own.
-        let rows = stok_shop(
-            self.browser,
-            &format!(
-                "const cart = await shop('{}/carrinhos')
-                return (cart?.itens ?? []).map(item => ({{sku: item.tipo === 1 ? String(item.produto_id) : 'set ' + item.item_id,
-                    amount: item.quantidade * 1000, total: Math.round(item.preco * item.quantidade * 100)}}))",
-                stok::API
-            ),
-        )?;
-        Ok(held(rows))
+        held(&self.shop("/carrinhos", None)?["itens"], |item| {
+            // A set of products has no product ID of its own.
+            let sku = if item["tipo"] == 1 {
+                id(&item["produto_id"])?
+            } else {
+                format!("set {}", id(&item["item_id"])?)
+            };
+            let number = |name: &str| {
+                item[name]
+                    .as_f64()
+                    .or_else(|| item[name].as_str()?.parse().ok())
+            };
+            let (quantity, price) = (number("quantidade")?, number("preco")?);
+            Some((
+                sku,
+                (quantity * 1000.0).round() as i64,
+                Money::from_reais(price * quantity),
+            ))
+        })
     }
 
     fn change(&mut self, item: &Item, _: i64) -> Result<()> {
@@ -377,14 +488,9 @@ impl Cart for StokCart<'_> {
             .sku
             .parse()
             .map_err(|_| Error::data("the Stok Center SKU is not a number"))?;
-        let data = json!({"mercadoria_id": id, "quantidade": item.packs, "tipo": 1});
-        stok_shop::<bool>(
-            self.browser,
-            &format!(
-                "await shop('{}/carrinhos/atualizar_item/omnichannel', {{method: 'POST', body: JSON.stringify({data})}})
-                return true",
-                stok::API
-            ),
+        self.shop(
+            "/carrinhos/atualizar_item/omnichannel",
+            Some(json!({"mercadoria_id": id, "quantidade": item.packs, "tipo": 1})),
         )?;
         Ok(())
     }
@@ -393,220 +499,422 @@ impl Cart for StokCart<'_> {
         let units = items.iter().map(|item| item.packs).sum();
         Ok(Some(self.delivery(units)?.0.fee))
     }
-
-    fn show(&mut self) -> Result<()> {
-        self.browser.go(STOK_CART)
-    }
 }
 
-/// Guanabara keeps the cart of a visitor in the page, where both branches share it. A customer has one cart per branch
-/// with the account. This uses the buttons of the shop, because they work for both.
-pub struct GuanabaraCart<'a> {
-    browser: &'a mut Browser,
+/// Guanabara keeps one cart per branch with the account, so the user has to be signed in.
+pub struct GuanabaraCart<'a, H> {
+    http: &'a H,
+    token: String,
     branch: StoreId,
 }
 
-const GUANABARA: &str = "https://smguanabaraonline.com.br/";
+/// The cookies with the access token and the token that renews it.
+const ACCESS: &str = "at";
+const REFRESH: &str = "rt";
 
-/// True when a customer is signed in. The page renews this cookie by itself.
-const GUANABARA_CUSTOMER: &str = "/(^|; )at=/.test(document.cookie)";
-
-/// Asks the store in the page, as the customer. The script asks only for products, amounts, delivery windows and the
-/// ID of the address.
-fn guanabara_shop<T: DeserializeOwned>(browser: &mut Browser, body: &str) -> Result<T> {
-    ask(
-        browser,
-        &format!(
-            "const shop = async (query, variables) => {{
-                const token = decodeURIComponent(document.cookie.match(/(?:^|; )at=([^;]*)/)?.[1] ?? '')
-                const answer = await json('https://api.smguanabaraonline.com.br/storefront/graphql', {{method: 'POST',
-                    headers: {{'Content-Type': 'application/json', Authorization: 'Bearer ' + token, sessionId: window.SESSION_ID}},
-                    body: JSON.stringify({{query, variables}})}})
-                if (answer.errors) throw Error(answer.errors[0].message)
-                return answer.data
-            }}
-            {body}"
-        ),
-    )
-}
-
-/// Finds a button and gives the point to click. Closes a notice that covers it, and refuses optional cookies.
-/// FIND is JavaScript that picks one of the visible `buttons`.
-fn point(find: &str) -> String {
-    format!(
-        "(() => {{
-            const buttons = [...document.querySelectorAll('button')].filter(button => button.offsetParent)
-            const says = text => buttons.findIndex(button => button.innerText.replace(/\\s+/g, ' ').trim().startsWith(text))
-            const button = {find}
-            if (!button) return null
-            button.scrollIntoView({{block: 'center', behavior: 'instant'}})
-            const box = button.getBoundingClientRect(), x = box.x + box.width / 2, y = box.y + box.height / 2
-            let top = document.elementFromPoint(x, y)
-            if (button.contains(top)) return [x, y]
-            while (top && getComputedStyle(top).position !== 'fixed') top = top.parentElement
-            const cover = top?.querySelector('button') ? top : top?.parentElement
-            const close = [...(cover?.querySelectorAll('button') ?? [])]
-            const pick = close.find(b => b.innerText.trim() === 'Recusar') ?? close.find(b => b.ariaLabel === 'Fechar') ?? (close.length === 1 ? close[0] : null)
-            pick?.click()
-            return null
-        }})()"
-    )
-}
-
-/// The buttons for the quantity come just before "Adicionar à lista".
-const PLUS: &str = "buttons[says('Adicionar ao carrinho')] ?? (says('Adicionar à lista') > 1 ? buttons[says('Adicionar à lista') - 1] : null)";
-const MINUS: &str = "says('Adicionar ao carrinho') < 0 && says('Adicionar à lista') > 1 ? buttons[says('Adicionar à lista') - 2] : null";
-
-impl<'a> GuanabaraCart<'a> {
-    pub fn open(browser: &'a mut Browser, branch: StoreId) -> Result<Self> {
-        choose_branch(browser, branch)?;
-        browser.go(GUANABARA)?;
-        ready(
-            browser,
-            "location.host === 'smguanabaraonline.com.br' && document.readyState === 'complete'",
-            "Guanabara",
+impl<'a, H: Http> GuanabaraCart<'a, H> {
+    /// Checks the sign-in. The access token lasts 30 days, so this asks for a new one when the store does not take it.
+    pub fn open(http: &'a H, sessions: &Sessions, branch: StoreId) -> Result<Self> {
+        let mut cookies = sessions.get(GUANABARA)?;
+        let token = |cookies: &Cookies, name: &str| {
+            crate::session::decode(cookies.get(name).map_or("", String::as_str))
+        };
+        let mut cart = GuanabaraCart {
+            http,
+            token: token(&cookies, ACCESS),
+            branch,
+        };
+        if !cart.token.is_empty() && cart.is_customer()? {
+            return Ok(cart);
+        }
+        let refresh = token(&cookies, REFRESH);
+        if refresh.is_empty() {
+            return Err(no_sign_in(branch));
+        }
+        let answer = guanabara::ask(
+            http,
+            None,
+            "mutation RefreshSessionMutation($refreshToken: String!) {
+                refreshSession(refreshToken: $refreshToken) { token refreshToken } }",
+            json!({"refreshToken": refresh}),
         )?;
-        Ok(GuanabaraCart { browser, branch })
+        let new = &answer["data"]["refreshSession"];
+        let Some(access) = new["token"].as_str() else {
+            return Err(no_sign_in(branch));
+        };
+        cart.token = access.to_string();
+        cookies.insert(ACCESS.into(), access.into());
+        if let Some(refresh) = new["refreshToken"].as_str() {
+            cookies.insert(REFRESH.into(), refresh.into());
+        }
+        sessions.save(GUANABARA, &cookies)?;
+        if cart.is_customer()? {
+            Ok(cart)
+        } else {
+            Err(no_sign_in(branch))
+        }
     }
 
-    /// The fee and the first free window for the address of the account. None when nobody is signed in.
-    pub fn delivery(&mut self) -> Result<Option<(Delivery, Option<String>)>> {
-        let answer: Option<(Value, Value)> = guanabara_shop(
-            self.browser,
-            &format!(
-                "if (!{GUANABARA_CUSTOMER}) return null
-                const storeId = '{}'
-                const {{customerViewer}} = await shop(`query Area($storeId: ID!) {{ customerViewer {{ id defaultAddress {{ id
-                    deliveryArea(storeId: $storeId) {{ id price minFreeDeliveryPerArea {{ active minOrderValueFreeDelivery }}
-                        deliveryFeePerArea {{ active deliveryFee }} }} }} }} }}`, {{storeId}})
-                const address = customerViewer?.defaultAddress
-                if (!address) throw Error('the account has no address. Add one on the website')
-                const {{publicViewer}} = await shop(`query Windows($storeId: ID!, $addressId: ID, $deliveryType: DeliveryType!) {{
-                    publicViewer(storeId: $storeId) {{ id schedules(storeId: $storeId, addressId: $addressId, deliveryType: $deliveryType) {{
-                        date schedules {{ endTime disabled }} }} }} }}`, {{storeId, addressId: address.id, deliveryType: 'DELIVERY'}})
-                return [address.deliveryArea, publicViewer.schedules ?? []]",
-                shop_id(self.branch)
-            ),
+    fn is_customer(&self) -> Result<bool> {
+        let query = "query Customer { customerViewer { id } }";
+        match guanabara::ask(self.http, Some(&self.token), query, json!({})) {
+            // The store answers an old token with an error in the data.
+            Ok(answer) => Ok(!answer["data"]["customerViewer"].is_null()),
+            Err(Error::Refused { status: 401, .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn shop(&self, query: &str, mut variables: Value) -> Result<Value> {
+        variables["storeId"] = json!(guanabara::shop_id(self.branch));
+        graphql(guanabara::ask(
+            self.http,
+            Some(&self.token),
+            query,
+            variables,
+        )?)
+    }
+
+    /// The fee and the first free window for the address of the account.
+    pub fn delivery(&self) -> Result<(Delivery, Option<String>)> {
+        let answer = self.shop(
+            "query Area($storeId: ID!) { customerViewer { id defaultAddress { id
+                deliveryArea(storeId: $storeId) { id price minFreeDeliveryPerArea { active minOrderValueFreeDelivery }
+                    deliveryFeePerArea { active deliveryFee } } } } }",
+            json!({}),
         )?;
-        answer
-            .map(|(area, days)| delivery::guanabara(self.branch, &area, &days))
-            .transpose()
-    }
-
-    fn click(&mut self, find: &str) -> Result<()> {
-        let found = self.browser.wait_for(&point(find), PATIENCE)?;
-        let (x, y) = found
-            .and_then(|p| Some((p[0].as_f64()?, p[1].as_f64()?)))
-            .ok_or_else(|| Error::data("the page has no button for the cart"))?;
-        self.browser.click(x, y)
-    }
-
-    fn amount_of(&mut self, sku: &str) -> Result<i64> {
-        Ok(self.read()?.get(sku).map_or(0, |held| held.amount))
+        let address = &answer["customerViewer"]["defaultAddress"];
+        if address.is_null() {
+            return Err(Error::data(
+                "the account has no address. Add one on the website",
+            ));
+        }
+        let windows = self.shop(
+            "query Windows($storeId: ID!, $addressId: ID, $deliveryType: DeliveryType!) {
+                publicViewer(storeId: $storeId) { id schedules(storeId: $storeId, addressId: $addressId, deliveryType: $deliveryType) {
+                    date schedules { endTime disabled } } } }",
+            json!({"addressId": address["id"], "deliveryType": "DELIVERY"}),
+        )?;
+        let days = match &windows["publicViewer"]["schedules"] {
+            Value::Null => &json!([]),
+            days => days,
+        };
+        delivery::guanabara(self.branch, &address["deliveryArea"], days)
     }
 }
 
-impl Cart for GuanabaraCart<'_> {
+impl<H: Http> Cart for GuanabaraCart<'_, H> {
     fn amount(&self, item: &Item) -> i64 {
         i64::from(item.packs) * item.weight()
     }
 
-    fn read(&mut self) -> Result<HeldItems> {
-        let shop = shop_id(self.branch);
-        let rows = guanabara_shop(
-            self.browser,
-            &format!(
-                "if ({GUANABARA_CUSTOMER}) {{
-                    const {{customerViewer}} = await shop(`query Cart($storeId: ID!) {{ customerViewer {{ id
-                        customerCart(storeId: $storeId) {{ id items {{ id quantity total product {{ id }} }} }} }} }}`, {{storeId: '{shop}'}})
-                    return (customerViewer.customerCart?.items ?? []).map(item => ({{sku: String(item.product.id),
-                        amount: Math.round(item.quantity * 1000), total: Math.round(item.total * 100)}}))
-                }}
-                const cart = JSON.parse(localStorage.getItem('cart') ?? 'null')
-                if (!cart?.items?.length) return []
-                if (String(cart.storeId) !== '{shop}') throw Error('the cart belongs to another branch of Guanabara. Empty it on the website first')
-                return cart.items.map(item => ({{sku: String(item.product.id), amount: Math.round(item.quantity * 1000), total: Math.round(item.total * 100)}}))"
-            ),
-        )?;
-        Ok(held(rows))
+    fn advice(&self) -> &'static str {
+        match self.branch {
+            StoreId::GuanabaraDAlmeida => {
+                " On the website, choose the branch D. Almeida to see it."
+            }
+            _ => " On the website, choose the branch Dom Pedro to see it.",
+        }
     }
 
-    fn change(&mut self, item: &Item, have: i64) -> Result<()> {
-        let want = self.amount(item);
-        self.browser.go(&item.product.url)?;
-        let mut have = have;
-        // One click changes the amount by one pack. The spare clicks cover a click that the page did not take.
-        let clicks = (want - have).abs() / item.weight().max(1) + 5;
-        for _ in 0..clicks {
-            if have == want {
-                return Ok(());
-            }
-            self.click(if have < want { PLUS } else { MINUS })?;
-            for _ in 0..15 {
-                std::thread::sleep(Duration::from_millis(100));
-                let now = self.amount_of(&item.product.sku)?;
-                if now != have {
-                    have = now;
-                    break;
-                }
-            }
-        }
-        if have == want {
-            Ok(())
-        } else {
-            Err(Error::data("the shop did not take the quantity"))
-        }
+    fn read(&mut self) -> Result<HeldItems> {
+        let answer = self.shop(
+            "query Cart($storeId: ID!) { customerViewer { id
+                customerCart(storeId: $storeId) { id items { id quantity total product { id } } } } }",
+            json!({}),
+        )?;
+        held(&answer["customerViewer"]["customerCart"]["items"], |item| {
+            Some((
+                id(&item["product"]["id"])?,
+                thousandths(&item["quantity"])?,
+                Money::from_reais(item["total"].as_f64()?),
+            ))
+        })
+    }
+
+    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
+        self.shop(
+            "mutation UpdateCartItem($storeId: ID!, $productId: ID!, $quantity: Float!) {
+                updateCartItem(storeId: $storeId, productId: $productId, quantity: $quantity) { id } }",
+            json!({"productId": item.product.sku, "quantity": self.amount(item) as f64 / 1000.0}),
+        )?;
+        Ok(())
     }
 
     fn fee(&mut self, items: &[Item]) -> Result<Option<Money>> {
         let order: Money = items.iter().map(|item| item.total).sum();
-        Ok(self
-            .delivery()?
-            .and_then(|(delivery, _)| delivery.cost(order)))
+        Ok(self.delivery()?.0.cost(order))
     }
+}
 
-    fn show(&mut self) -> Result<()> {
-        self.browser.go(GUANABARA)?;
-        // A notice can open over the cart panel, so check that the panel is there.
-        for _ in 0..4 {
-            self.click("buttons.find(button => /Ver carrinho/.test(button.innerText))")?;
-            let open = "[...document.querySelectorAll('button')].some(button => button.offsetParent && /Finalizar compra/.test(button.innerText))";
-            if self
-                .browser
-                .wait_for(open, Duration::from_secs(3))?
-                .is_some()
-            {
-                return Ok(());
+/// Whether the store takes the saved sign-in. Nicolini needs none.
+pub fn is_signed_in(http: &impl Http, sessions: &Sessions, store: StoreId) -> Result<bool> {
+    let opened = match store {
+        StoreId::Treichel => {
+            if vtex_id(&sessions.get(TREICHEL)?).is_none() {
+                return Ok(false);
             }
+            return Ok(TreichelCart::open(http, sessions, None)?.has_customer);
         }
-        // The cart is right. Only the panel stayed closed, and the user can open it.
-        Ok(())
+        StoreId::Nicolini => Ok(()),
+        StoreId::Peruzzo => PeruzzoCart::open(http, sessions).map(drop),
+        StoreId::StokCenter => StokCart::open(http, sessions).map(drop),
+        branch => GuanabaraCart::open(http, sessions, branch).map(drop),
+    };
+    match opened {
+        Ok(()) => Ok(true),
+        Err(Error::Input(_)) => Ok(false),
+        Err(error) => Err(error),
     }
+}
+
+/// The page with the filled cart, for the browser of the user. Whoever has the link of Treichel or Nicolini has the
+/// cart, so only the local page uses it, and no message shows it.
+pub fn link(sessions: &Sessions, store: StoreId) -> Result<String> {
+    let missing = || Error::input(format!("{store} has no cart yet"));
+    Ok(match store {
+        StoreId::Treichel => {
+            let cookies = sessions.get(TREICHEL)?;
+            let id = vtex_id(&cookies).ok_or_else(missing)?;
+            format!("https://delivery.atacadotreichel.com.br/checkout/?orderFormId={id}#/cart")
+        }
+        StoreId::Nicolini => {
+            let cookies = sessions.get(NICOLINI)?;
+            let token = cookies.get(WOO_CART).ok_or_else(missing)?;
+            format!("https://pelotas.supernicolini.com.br/carrinho/?session={token}")
+        }
+        StoreId::Peruzzo => "https://www.compreperuzzo.com.br/pelotas/checkout/carrinho".into(),
+        StoreId::StokCenter => format!("{}/carrinho", stok::HOST),
+        _ => "https://smguanabaraonline.com.br/".into(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        http::Response,
+        product::Product,
+        session::tests::{Temporary, cookies},
+        size::{Content, Unit},
+    };
+    use std::sync::Mutex;
+
+    /// Gives the answers in this order, and keeps what the tool sent.
+    struct Store {
+        answers: Mutex<Vec<Response>>,
+        sent: Mutex<Vec<(String, String, String)>>,
+    }
+
+    fn store(answers: &[(u16, &str)]) -> Store {
+        let answers = answers.iter().rev().map(|(status, body)| Response {
+            status: *status,
+            headers: vec![],
+            body: body.to_string(),
+        });
+        Store {
+            answers: Mutex::new(answers.collect()),
+            sent: Mutex::default(),
+        }
+    }
+
+    impl Http for Store {
+        fn send(&self, request: &Request) -> Result<Response> {
+            let headers: Vec<String> = request
+                .headers
+                .iter()
+                .map(|(name, value)| format!("{name}: {value}"))
+                .collect();
+            self.sent.lock().unwrap().push((
+                format!("{} {}", request.method, request.url),
+                headers.join("\n"),
+                request.json.clone().unwrap_or_default(),
+            ));
+            Ok(self.answers.lock().unwrap().pop().expect("one more answer"))
+        }
+    }
+
+    fn item(sku: &str, packs: u32) -> Item {
+        Item {
+            product: Product::new(StoreId::Treichel, sku, "P", ""),
+            packs,
+            total: Money(500),
+        }
+    }
 
     #[test]
-    fn adds_up_two_lines_of_one_product() {
-        let row = |sku: &str, amount, total| Row {
-            sku: sku.into(),
-            amount,
-            total: Money(total),
-        };
-        let cart = held(vec![
-            row("1", 1000, 500),
-            row("2", 300, 269),
-            row("1", 2000, 1000),
+    fn treichel_adds_by_sku_and_lowers_by_line() {
+        let sessions = Temporary::create();
+        let form = r#"{"orderFormId":"ab12","clientProfileData":null,"items":[
+            {"id":"9","quantity":1,"sellingPrice":100},
+            {"id":"7","quantity":3,"sellingPrice":200,"priceDefinition":{"total":599}},
+            {"id":"7","quantity":1,"sellingPrice":0,"isGift":true}]}"#;
+        let http = store(&[
+            (200, form),
+            (200, form),
+            (200, "{}"),
+            (200, form),
+            (200, "{}"),
         ]);
+        let mut cart = TreichelCart::open(&http, &sessions.0, None).unwrap();
+        let read = cart.read().unwrap();
+        assert_eq!((read["7"].amount, read["7"].total), (3000, Money(599)));
+        assert_eq!(read["9"].total, Money(100));
+        cart.change(&item("8", 2), 0).unwrap();
+        cart.change(&item("7", 2), 3000).unwrap();
+        let sent = http.sent.lock().unwrap();
         assert_eq!(
-            cart["1"],
-            Held {
-                amount: 3000,
-                total: Money(1500)
-            }
+            (sent[2].0.as_str(), sent[2].2.as_str()),
+            (
+                "POST https://delivery.atacadotreichel.com.br/api/checkout/pub/orderForm/ab12/items",
+                r#"{"orderItems":[{"id":"8","quantity":2,"seller":"1"}]}"#
+            )
         );
-        assert_eq!(cart["2"].amount, 300);
+        assert!(sent[4].0.ends_with("/ab12/items/update"));
+        assert_eq!(sent[4].2, r#"{"orderItems":[{"index":1,"quantity":2}]}"#);
+        // The next command goes on with the same cart, and the link opens it.
+        assert!(
+            link(&sessions.0, StoreId::Treichel)
+                .unwrap()
+                .contains("orderFormId=ab12#")
+        );
+    }
+
+    #[test]
+    fn peruzzo_renews_an_old_sign_in_once_and_saves_it() {
+        let sessions = Temporary::create();
+        sessions
+            .0
+            .save(
+                PERUZZO,
+                &cookies(&[("token", "old"), ("refreshToken", "r")]),
+            )
+            .unwrap();
+        let visitor = r#"{"data":{"cart":null},"errors":[{"message":"missing token"}]}"#;
+        let http = store(&[
+            (200, visitor),
+            (200, "{}"),
+            (200, r#"{"data":{"cart":{}}}"#),
+        ]);
+        http.answers.lock().unwrap()[1].headers =
+            vec![("set-cookie".into(), "token=new; Path=/".into())];
+        PeruzzoCart::open(&http, &sessions.0).unwrap();
+        assert_eq!(sessions.0.get(PERUZZO).unwrap()["token"], "new");
+        assert!(http.sent.lock().unwrap()[2].1.contains("token=new"));
+
+        // The store does not renew it, so the user has to sign in again.
+        let http = store(&[(200, visitor), (401, "")]);
+        let error = PeruzzoCart::open(&http, &sessions.0).err().unwrap();
+        assert!(matches!(&error, Error::Input(text) if text.contains("groceries login peruzzo")));
+    }
+
+    #[test]
+    fn guanabara_sends_the_weight_and_renews_the_token() {
+        let sessions = Temporary::create();
+        sessions
+            .0
+            .save(GUANABARA, &cookies(&[("at", "old"), ("rt", "r%3D")]))
+            .unwrap();
+        let http = store(&[
+            (
+                200,
+                r#"{"data":null,"errors":[{"message":"Authentication required"}]}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"refreshSession":{"token":"new","refreshToken":"r2"}}}"#,
+            ),
+            (200, r#"{"data":{"customerViewer":{"id":"1"}}}"#),
+            (200, r#"{"data":{"updateCartItem":{"id":"1"}}}"#),
+            (
+                200,
+                r#"{"data":null,"errors":[{"message":"Produto indisponível"}]}"#,
+            ),
+        ]);
+        let mut cart = GuanabaraCart::open(&http, &sessions.0, StoreId::GuanabaraDAlmeida).unwrap();
+        let mut banana = item("5", 8);
+        banana.product.by_weight = true;
+        banana.product.content = Some(Content::new(0.1, Unit::Kilogram));
+        cart.change(&banana, 0).unwrap();
+        let error = cart.change(&banana, 0).unwrap_err().to_string();
+        assert_eq!(error, "Produto indisponível");
+        let sent = http.sent.lock().unwrap();
+        assert!(sent[1].2.contains(r#""refreshToken":"r=""#));
+        assert!(sent[3].1.contains("Bearer new"));
+        assert!(sent[3].2.contains(r#""quantity":0.8,"storeId":"1392""#));
+        let saved = sessions.0.get(GUANABARA).unwrap();
+        assert_eq!((saved["at"].as_str(), saved["rt"].as_str()), ("new", "r2"));
+    }
+
+    #[test]
+    fn stok_reads_sets_and_products() {
+        let sessions = Temporary::create();
+        let http = store(&[]);
+        assert!(matches!(
+            StokCart::open(&http, &sessions.0),
+            Err(Error::Input(_))
+        ));
+        sessions
+            .0
+            .save(
+                STOK,
+                &cookies(&[("cliente-token", "%22eyJa.b.c%22"), ("sessao-id", "s%2F1")]),
+            )
+            .unwrap();
+        let http = store(&[
+            (200, r#"{"data":[{"id":4},{"id":5,"principal":true}]}"#),
+            (
+                200,
+                r#"{"data":{"itens":[{"tipo":1,"produto_id":7,"quantidade":6,"preco":0.89},
+                    {"tipo":2,"item_id":3,"quantidade":1,"preco":"9.35"}]}}"#,
+            ),
+            (
+                200,
+                r#"{"data":[{"frete":17.9,"retirada_loja":false,"exclusivo_televendas":false,"data_entrega":"2026-12-31 15:00:00"}]}"#,
+            ),
+            (
+                400,
+                r#"{"success":false,"error":"Quantidade <b>máxima</b>"}"#,
+            ),
+        ]);
+        let mut cart = StokCart::open(&http, &sessions.0).unwrap();
+        let read = cart.read().unwrap();
+        assert_eq!((read["7"].amount, read["7"].total), (6000, Money(534)));
+        assert_eq!(read["set 3"].total, Money(935));
+        assert_eq!(cart.fee(&[item("7", 6)]).unwrap(), Some(Money(1790)));
+        assert_eq!(
+            cart.change(&item("7", 99), 0).unwrap_err().to_string(),
+            "Quantidade máxima"
+        );
+        let sent = http.sent.lock().unwrap();
+        assert!(sent[0].1.contains("authorization: Bearer eyJa.b.c"));
+        assert!(sent[0].1.contains("sessao-id: s/1"));
+        assert!(sent[2].0.contains("/endereco/5/total_itens/6?"));
+    }
+
+    #[test]
+    fn nicolini_starts_a_new_cart_for_every_fill() {
+        let sessions = Temporary::create();
+        let http = store(&[
+            (200, "{}"),
+            (200, r#"{"items":[]}"#),
+            (201, "{}"),
+            (
+                200,
+                r#"{"items":[{"id":7,"key":"k","quantity":2,"totals":{"line_total":"438","line_total_tax":"0"}}]}"#,
+            ),
+        ]);
+        http.answers.lock().unwrap()[3].headers = vec![("Cart-Token".into(), "t1".into())];
+        let mut cart = NicoliniCart::open(&http, &sessions.0, None).unwrap();
+        cart.change(&item("7", 2), 0).unwrap();
+        assert_eq!(cart.read().unwrap()["7"].total, Money(438));
+        let sent = http.sent.lock().unwrap();
+        assert!(sent[2].0.ends_with("/cart/add-item"));
+        assert_eq!(sent[2].1, "Cart-Token: t1");
+        assert!(
+            link(&sessions.0, StoreId::Nicolini)
+                .unwrap()
+                .ends_with("?session=t1")
+        );
     }
 }
