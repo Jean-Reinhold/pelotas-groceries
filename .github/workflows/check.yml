@@ -17,6 +17,12 @@ jobs:
           fetch-depth: 0 # the check for personal data reads every version
       - run: scripts/check-private.sh
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
