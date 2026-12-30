@@ -16,11 +16,11 @@ use groceries::{
     money::Money,
     optimize::Delivery,
     product::{Product, StoreId},
-    setup,
+    refresh, setup,
     site::Site,
     specs,
     store::{
-        CatalogSource, LiveSource,
+        CatalogSource, LiveSource, SingleSource,
         guanabara::{Guanabara, GuanabaraLive},
         nicolini::Nicolini,
         peruzzo::Peruzzo,
@@ -138,6 +138,8 @@ enum Command {
     },
     /// Set the stores whose club you are a member of. Without a store, clears the list
     Club { stores: Vec<StoreId> },
+    /// Read the prices of the chosen products again. Without a store, reads every store
+    Refresh { stores: Vec<StoreId> },
     /// Price the cart at each store and at every combination, with delivery
     Compare {
         /// Show every combination, not only the best 8
@@ -364,6 +366,93 @@ fn find(
 }
 
 /// Splits "leite 1l:6". A text without a number after the last colon is a name with quantity 1.
+fn refresh_prices(db: &Db, wanted: &[StoreId]) -> Result<()> {
+    let mut stores = Vec::new();
+    for store in StoreId::ALL {
+        if (wanted.is_empty() || wanted.contains(&store)) && !refresh::chosen(db, store)?.is_empty()
+        {
+            stores.push(store);
+        }
+    }
+    if stores.is_empty() {
+        return Err(Error::input(
+            "no line of the cart has a product at these stores yet",
+        ));
+    }
+    let (live, catalog): (Vec<StoreId>, Vec<StoreId>) =
+        stores.into_iter().partition(|store| store.is_live());
+    let mut results = Vec::new();
+    thread::scope(|scope| {
+        let jobs: Vec<_> = catalog
+            .iter()
+            .map(|&store| {
+                (
+                    store,
+                    scope.spawn(move || refresh::refresh(db, store, single_source(store).as_mut())),
+                )
+            })
+            .collect();
+        // Both branches of Guanabara use the same tab, so they take turns.
+        if !live.is_empty() {
+            match data_folder().and_then(|folder| Browser::open(&folder.join("chrome"))) {
+                Ok(mut browser) => {
+                    for &branch in &live {
+                        let mut source = GuanabaraLive {
+                            browser: &mut browser,
+                            branch,
+                        };
+                        results.push((branch, refresh::refresh(db, branch, &mut source)));
+                    }
+                }
+                Err(error) => results.push((live[0], Err(error))),
+            }
+        }
+        for (store, job) in jobs {
+            results.push((store, job.join().expect("the job does not panic")));
+        }
+    });
+    let mut failed = 0;
+    for (store, result) in results {
+        match result {
+            Ok(changes) if changes.is_empty() => println!("{store}: no price changed"),
+            Ok(changes) => {
+                for change in changes {
+                    let text = |price: Option<Money>| {
+                        price.map_or("not sold now".into(), |p| p.to_string())
+                    };
+                    println!(
+                        "{store}: {}: {} -> {}",
+                        change.name,
+                        text(change.before),
+                        text(change.now)
+                    );
+                }
+            }
+            Err(error) => {
+                failed += 1;
+                eprintln!("{store}: {error}. Its other prices are from before");
+            }
+        }
+    }
+    if failed > 0 {
+        Err(Error::data("some prices are from before"))
+    } else {
+        Ok(())
+    }
+}
+
+fn single_source(store: StoreId) -> Box<dyn SingleSource> {
+    let http = Client::new(Duration::from_millis(750));
+    match store {
+        StoreId::Treichel => Box::new(Treichel { http }),
+        StoreId::Nicolini => Box::new(Nicolini { http }),
+        StoreId::Peruzzo => Box::new(Peruzzo { http }),
+        StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida => {
+            unreachable!("Guanabara needs the browser")
+        }
+    }
+}
+
 fn split_quantity(text: &str) -> Result<(&str, u32)> {
     match text.rsplit_once(':') {
         Some((name, quantity))
@@ -1038,6 +1127,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Serve => serve(&db),
         Command::Setup { check } => run_setup(&db, check),
+        Command::Refresh { stores } => refresh_prices(&db, &stores),
         Command::Fill { wait } => fill_carts(&db, wait),
     }
 }
