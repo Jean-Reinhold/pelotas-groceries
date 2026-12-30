@@ -6,6 +6,7 @@ use crate::{
     error::{Error, Result},
     product::StoreId,
 };
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     io::Read,
@@ -74,10 +75,29 @@ pub fn data(db: &Db) -> Result<Value> {
         serde_json::from_str(&to_json(&comparison)?).map_err(|e| Error::data(e.to_string()))?;
     data["costs"] = costs.into();
     data["names"] = names.into();
+    data["approved"] = json!(
+        db.approved()?
+            .map(|plan| plan.orders.iter().map(|o| o.store).collect::<Vec<_>>())
+    );
+    data["fills"] = json!(db.fills()?);
     if empty {
         data["message"] = "Nenhum mercado aceita este carrinho ainda. Faltam produtos, ou o pedido está abaixo do mínimo.".into();
     }
     Ok(data)
+}
+
+/// Handles the two buttons of the page.
+fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Approve {
+        stores: Vec<StoreId>,
+        total: i64,
+    }
+    if path == "/revoke" {
+        return db.revoke();
+    }
+    let wanted: Approve = serde_json::from_str(text).map_err(|e| Error::input(e.to_string()))?;
+    db.approve(&wanted.stores, wanted.total)
 }
 
 impl Site {
@@ -144,6 +164,22 @@ impl Site {
                 (200, "closed".into())
             } else {
                 (403, "forbidden".into())
+            };
+        } else if method == Method::Post && matches!(path.as_str(), "/approve" | "/revoke") {
+            // A form of another website cannot send this origin together with JSON.
+            let own = value("Origin")
+                .is_some_and(|origin| origin == format!("http://127.0.0.1:{}", self.port))
+                && value("Content-Type").is_some_and(|kind| kind == "application/json");
+            let mut text = String::new();
+            let _ = request.as_reader().take(1000).read_to_string(&mut text);
+            kind = "application/json";
+            (status, body) = if !own {
+                (403, json!({"message": "forbidden"}).to_string())
+            } else {
+                match decide(db, &path, &text) {
+                    Ok(()) => (200, "{}".into()),
+                    Err(error) => (409, json!({"message": error.to_string()}).to_string()),
+                }
             };
         } else if method == Method::Get && path == "/data" {
             kind = "application/json";
