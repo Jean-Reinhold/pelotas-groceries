@@ -9,6 +9,7 @@ pub mod compare;
 pub mod db;
 pub mod delivery;
 pub mod error;
+pub mod fill;
 pub mod http;
 pub mod money;
 pub mod optimize;
