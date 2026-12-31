@@ -163,3 +163,33 @@ jobs:
       - run: jq --exit-status 'all(.[]; .result == "success")' <<<"$RESULTS"
         env:
           RESULTS: ${{ toJSON(needs) }}
+
+  # Runs apart from the tests and their packages, because it can write to the repository.
+  post:
+    name: post the film
+    needs: [page]
+    if: >-
+      always() && needs.page.result != 'cancelled' && github.actor != 'dependabot[bot]' && (github.event_name == 'push'
+      || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # the branch with the films
+      pull-requests: write # the comment
+    concurrency:
+      group: films
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: true # zizmor: ignore[artipacked] it pushes the branch with the films
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: film
+          path: film
+      - run: scripts/post-film.sh film "$NAME" "$PULL_REQUEST"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ github.event_name == 'push' && 'main' || format('pr-{0}', github.event.number) }}
+          PULL_REQUEST: ${{ github.event.number }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
