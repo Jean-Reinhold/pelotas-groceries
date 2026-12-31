@@ -144,16 +144,17 @@ impl Db {
         connection.pragma_update(None, "foreign_keys", true)?;
         let change =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let version: usize = change.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version > VERSIONS.len() {
+        let version: u32 = change.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let latest = VERSIONS.len() as u32;
+        if version > latest {
             return Err(Error::input(
                 "a newer version of groceries wrote the database. Update groceries",
             ));
         }
-        for step in &VERSIONS[version..] {
+        for step in &VERSIONS[version as usize..] {
             change.execute_batch(step)?;
         }
-        change.pragma_update(None, "user_version", VERSIONS.len())?;
+        change.pragma_update(None, "user_version", latest)?;
         change.commit()?;
         Ok(Db {
             connection: Mutex::new(connection),
