@@ -10,7 +10,7 @@ use groceries::{
     http::Client,
     money::Money,
     product::{Product, StoreId},
-    session::Cookies,
+    session::{self, Cookies},
     setup::{self, Account},
     table::table,
 };
@@ -80,6 +80,24 @@ impl SignIn<'_> {
             seen = cookies;
             thread::sleep(Duration::from_secs(2));
         }
+    }
+
+    /// Opens the login page only when no saved cookie and no cookie of this Chrome works.
+    fn with_chrome(&self, wait: u64) -> Result<bool> {
+        // Another Chrome can have a newer sign-in, so the user who names one always gets it.
+        if other_chrome().is_none() && self.works()? {
+            return Ok(true);
+        }
+        let mut browser = open_browser(self.tool)?;
+        if self.wait(&mut browser, Duration::ZERO)? {
+            return Ok(true);
+        }
+        println!(
+            "Sign in to {} or create an account in the Chrome window. This command goes on by itself.",
+            self.account.name
+        );
+        browser.go(self.account.login)?;
+        self.wait(&mut browser, Duration::from_secs(wait * 60))
     }
 }
 
@@ -241,45 +259,40 @@ pub fn run_setup(tool: &Tool, check: bool) -> Result<()> {
     address(tool, None, None)
 }
 
-pub fn login(tool: &Tool, store: StoreId, wait: u64) -> Result<()> {
+pub fn login(tool: &Tool, store: StoreId, wait: u64, cookie: bool) -> Result<()> {
     let Some(account) = Account::of(store) else {
         println!("{store} needs no account.");
         return Ok(());
     };
     let old = tool.sessions.get(account.key)?;
-    let result = sign_in(&SignIn::new(tool, account), wait);
+    let sign_in = SignIn::new(tool, account);
+    let result = if cookie {
+        // Not an argument, because every program can read the arguments of another one.
+        io::read_to_string(io::stdin())
+            .map_err(Error::from)
+            .and_then(|text| sign_in.take(&session::parse(&text)))
+    } else {
+        sign_in.with_chrome(wait)
+    };
     if !matches!(result, Ok(true)) && !old.is_empty() {
         // What was there before can still work.
         tool.sessions.save(account.key, &old)?;
     }
     if !result? {
-        return Err(Error::input(format!(
-            "nobody signed in to {} in {wait} minutes",
-            account.name
-        )));
+        return Err(Error::input(if cookie {
+            format!(
+                "{} does not take this cookie. Copy it again from a browser where you are signed in",
+                account.name
+            )
+        } else {
+            format!("nobody signed in to {} in {wait} minutes", account.name)
+        }));
     }
     println!(
         "{}: signed in. The next commands need no browser.",
         account.name
     );
     read_account(tool, account.stores)
-}
-
-fn sign_in(sign_in: &SignIn, wait: u64) -> Result<bool> {
-    // Another Chrome can have a newer sign-in, so the user who names one always gets it.
-    if other_chrome().is_none() && sign_in.works()? {
-        return Ok(true);
-    }
-    let mut browser = open_browser(sign_in.tool)?;
-    if sign_in.wait(&mut browser, Duration::ZERO)? {
-        return Ok(true);
-    }
-    println!(
-        "Sign in to {} or create an account in the Chrome window. This command goes on by itself.",
-        sign_in.account.name
-    );
-    browser.go(sign_in.account.login)?;
-    sign_in.wait(&mut browser, Duration::from_secs(wait * 60))
 }
 
 /// Saves what only the account of the user shows: the fee for its address, and the club prices.

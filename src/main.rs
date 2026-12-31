@@ -140,6 +140,9 @@ enum Command {
         /// Wait this many minutes
         #[arg(long, value_name = "MINUTES", default_value_t = 15)]
         wait: u64,
+        /// Read the cookie of the store from the standard input, and open no browser
+        #[arg(long, conflicts_with = "wait")]
+        cookie: bool,
     },
     /// Fill the carts of the plan that you approved on the page. You check each cart and pay yourself
     Fill {
@@ -243,7 +246,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::Serve => serve(&tool),
         Command::Setup { check } => run_setup(&tool, check),
         Command::Refresh { stores } => refresh_prices(&tool, &stores),
-        Command::Login { store, wait } => login(&tool, store, wait),
+        Command::Login {
+            store,
+            wait,
+            cookie,
+        } => login(&tool, store, wait, cookie),
         Command::Fill { wait } => fill_carts(&tool, wait),
     }
 }
