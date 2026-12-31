@@ -196,7 +196,7 @@ impl<H: Http> Cart for TreichelCart<'_, H> {
     }
 }
 
-/// Nicolini runs on WooCommerce. It has no account here, so every fill starts a new cart. The link hands it over.
+/// Nicolini runs on WooCommerce. It has no account here. Whoever has the token has the cart, and the link hands it over.
 pub struct NicoliniCart<'a, H> {
     http: &'a H,
     token: String,
@@ -207,8 +207,16 @@ const WOO: &str = "https://pelotas.supernicolini.com.br/wp-json/wc/store/v1/cart
 const WOO_CART: &str = "cart-token";
 
 impl<'a, H: Http> NicoliniCart<'a, H> {
+    /// Opens the cart of the last fill. The store keeps it for two days, and then it starts a new one.
     pub fn open(http: &'a H, sessions: &Sessions, neighbourhood: Option<String>) -> Result<Self> {
-        let answer = http.fetch(&Request::get(WOO))?;
+        let known = sessions.get(NICOLINI)?;
+        let known = known
+            .get(WOO_CART)
+            .map(|token| ("Cart-Token", token.as_str()));
+        let answer = http.fetch(&Request {
+            headers: known.as_slice(),
+            ..Request::get(WOO)
+        })?;
         let token = answer
             .header("Cart-Token")
             .ok_or_else(|| Error::data("Nicolini did not start a cart"))?;
@@ -1004,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn nicolini_starts_a_new_cart_for_every_fill() {
+    fn nicolini_goes_on_with_the_cart_of_the_last_fill() {
         let sessions = Temporary::create();
         let http = store(&[
             (200, "{}"),
@@ -1020,12 +1028,17 @@ mod tests {
         cart.change("7", 0, 2000).unwrap();
         assert_eq!(cart.read().unwrap()["7"].total, Money(438));
         let sent = http.sent.lock().unwrap();
+        assert_eq!(sent[0].1, "");
         assert!(sent[2].0.ends_with("/cart/add-item"));
         assert_eq!(sent[2].1, "Cart-Token: t1");
-        assert!(
-            link(&sessions.0, StoreId::Nicolini)
-                .unwrap()
-                .ends_with("?session=t1")
-        );
+        let link = || link(&sessions.0, StoreId::Nicolini).unwrap();
+        assert!(link().ends_with("?session=t1"));
+
+        // The store gives a new token for the same cart each time.
+        let http = store(&[(200, "{}")]);
+        http.answers.lock().unwrap()[0].headers = vec![("Cart-Token".into(), "t2".into())];
+        NicoliniCart::open(&http, &sessions.0, None).unwrap();
+        assert_eq!(http.sent.lock().unwrap()[0].1, "Cart-Token: t1");
+        assert!(link().ends_with("?session=t2"));
     }
 }
