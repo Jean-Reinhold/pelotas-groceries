@@ -54,6 +54,13 @@ fn ended() -> Error {
 /// Prints what the last run did. It never repeats a change, so only a new approval starts another run.
 fn report(tool: &Tool) -> Result<()> {
     let plan = tool.db.approved()?.ok_or_else(ended)?;
+    // The user can have changed the list on the page, so the agent does not know this total yet.
+    let stores: Vec<&str> = plan.orders.iter().map(|order| order.store.name()).collect();
+    println!(
+        "The user approved {} for {} with delivery.",
+        stores.join(" + "),
+        plan.total
+    );
     let mut failed = 0;
     for (store, fill) in tool.db.fills()? {
         if fill.state == FillState::Done {
