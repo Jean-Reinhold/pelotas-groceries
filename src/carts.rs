@@ -3,7 +3,7 @@
 //! These requests call only the cart. None of them opens a checkout step or sends an address.
 
 use crate::{
-    delivery,
+    delivery::{self, Quote},
     error::{Error, Result},
     fill::{Cart, Held, HeldItems, Item},
     http::{Http, Request},
@@ -188,9 +188,9 @@ impl<H: Http> Cart for TreichelCart<'_, H> {
         let Some(cep) = &self.cep else {
             return Ok(None);
         };
-        let items: Vec<(&str, u32)> = items
+        let items: Vec<(String, u32)> = items
             .iter()
-            .map(|item| (item.product.sku.as_str(), item.packs))
+            .map(|item| (item.product.sku.clone(), item.packs))
             .collect();
         Ok(Some(delivery::treichel(self.http, cep, &items)?.0.fee))
     }
@@ -448,7 +448,7 @@ impl<'a, H: Http> StokCart<'a, H> {
     }
 
     /// The fee and the first delivery window for the address of the account, for an order of this many units.
-    pub fn delivery(&self, units: u32) -> Result<(Delivery, Option<String>)> {
+    pub fn delivery(&self, units: u32) -> Result<Quote> {
         let address = id(&main_address(&self.addresses, "principal")?)
             .ok_or_else(|| Error::data("cannot read the address of the account"))?;
         delivery::stok(&self.shop(
@@ -577,7 +577,7 @@ impl<'a, H: Http> OsuperCart<'a, H> {
     }
 
     /// The fee and the first free window for the address of the account.
-    pub fn delivery(&self) -> Result<(Delivery, Option<String>)> {
+    pub fn delivery(&self) -> Result<Quote> {
         let answer = self.shop(
             "query Area($storeId: ID!) { customerViewer { id defaultAddress { id
                 deliveryArea(storeId: $storeId) { id price minFreeDeliveryPerArea { active minOrderValueFreeDelivery }
@@ -668,6 +668,45 @@ pub fn open<'a>(
         Platform::Mercafacil => Box::new(PeruzzoCart::open(http, sessions)?),
         Platform::VipCommerce => Box::new(StokCart::open(http, sessions)?),
     })
+}
+
+/// Asks a store what it charges now to deliver these goods to the user. An input error says what the store still needs.
+pub fn quote(
+    http: &impl Http,
+    sessions: &Sessions,
+    store: StoreId,
+    area: Area,
+    goods: &[(String, u32)],
+) -> Result<Quote> {
+    let any = || {
+        let missing = || {
+            Error::input(format!(
+                "no catalogue yet. Run: groceries sync {}",
+                store.slug()
+            ))
+        };
+        goods.first().map(|(sku, _)| sku).ok_or_else(missing)
+    };
+    match store.platform() {
+        Platform::Vtex => {
+            let missing = "it needs your postal code. Run: groceries address --cep CEP";
+            let cep = area.cep.ok_or_else(|| Error::input(missing))?;
+            any()?;
+            delivery::treichel(http, &cep, goods)
+        }
+        Platform::WooCommerce => {
+            let missing =
+                "it needs your neighbourhood. Run: groceries address --neighbourhood NAME";
+            let name = area.neighbourhood.ok_or_else(|| Error::input(missing))?;
+            Ok((delivery::nicolini(http, &name, any()?)?, None))
+        }
+        Platform::Mercafacil => Ok((PeruzzoCart::open(http, sessions)?.delivery(None)?, None)),
+        Platform::VipCommerce => {
+            let units = goods.iter().map(|(_, packs)| packs).sum::<u32>().max(1);
+            StokCart::open(http, sessions)?.delivery(units)
+        }
+        Platform::Osuper(shop) => OsuperCart::open(http, sessions, shop)?.delivery(),
+    }
 }
 
 /// Whether the store takes the saved sign-in. Nicolini needs none.

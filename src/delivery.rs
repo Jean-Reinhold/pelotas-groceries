@@ -3,6 +3,7 @@
 //! The requests contain only the postal code or no address at all, and never the user's own cart.
 
 use crate::{
+    db::Db,
     error::{Error, Result},
     http::{Http, Request},
     money::Money,
@@ -13,6 +14,28 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+/// The rule of a store now, and the end of its first delivery window in the time of Pelotas: "2026-12-31T12:00".
+/// Not every store shows a window.
+pub type Quote = (Delivery, Option<String>);
+
+/// What to ask the fee for: the products of the list at this store, or else any product that it sells.
+pub fn goods(db: &Db, store: StoreId) -> Result<Vec<(String, u32)>> {
+    let mut goods = BTreeMap::new();
+    for mut line in db.lines()? {
+        if let Some(choice) = line.choices.remove(&store)
+            && let Some(product) = choice.product.filter(|product| product.price.is_some())
+        {
+            *goods.entry(product.sku).or_insert(0) += choice.packs;
+        }
+    }
+    if goods.is_empty() {
+        let products = db.catalog(store)?.into_iter();
+        let plenty = products.max_by_key(|p| p.max_quantity.unwrap_or(u32::MAX));
+        goods.extend(plenty.map(|product| (product.sku, 1)));
+    }
+    Ok(goods.into_iter().collect())
+}
 
 /// The rule that a store publishes. It applies until the tool knows the fee.
 pub fn published(store: StoreId) -> Delivery {
@@ -37,11 +60,7 @@ pub fn published(store: StoreId) -> Delivery {
 }
 
 /// Asks Treichel for the fee to a postal code, and for the end of the first delivery window at that fee. The fee can depend on the products.
-pub fn treichel(
-    http: &impl Http,
-    cep: &str,
-    items: &[(&str, u32)],
-) -> Result<(Delivery, Option<String>)> {
+pub fn treichel(http: &impl Http, cep: &str, items: &[(String, u32)]) -> Result<Quote> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Answer {
@@ -216,7 +235,7 @@ pub fn peruzzo(answer: &Value, items: Option<Money>) -> Result<Delivery> {
                 minimum,
                 free_from: Some(money(service.min_value_for_free_delivery))
                     .filter(|free| *free > Money::ZERO),
-                assumed: false,
+                ..Delivery::default()
             }
         })
         .min_by_key(|delivery| delivery.fee)
@@ -225,7 +244,7 @@ pub fn peruzzo(answer: &Value, items: Option<Money>) -> Result<Delivery> {
 
 /// Reads the fee of a branch on Osuper for the address of the account, and the end of the first free delivery window.
 /// AREA is null when the branch does not deliver there. DAYS lists the windows of each day.
-pub fn osuper(branch: StoreId, area: &Value, days: &Value) -> Result<(Delivery, Option<String>)> {
+pub fn osuper(branch: StoreId, area: &Value, days: &Value) -> Result<Quote> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Area {
@@ -298,7 +317,7 @@ pub fn osuper(branch: StoreId, area: &Value, days: &Value) -> Result<(Delivery, 
 }
 
 /// Reads the fee of Stok Center for the address of the account, and the end of the first delivery window.
-pub fn stok(services: &Value) -> Result<(Delivery, Option<String>)> {
+pub fn stok(services: &Value) -> Result<Quote> {
     #[derive(Deserialize)]
     struct Service {
         frete: f64,
@@ -341,7 +360,7 @@ fn area(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::Response;
+    use crate::{http::Response, product::Product};
 
     struct Store(&'static str);
     impl Http for Store {
@@ -365,14 +384,14 @@ mod tests {
                 {"endDateUtc":"2026-12-30T20:00:59+00:00","price":500},{"endDateUtc":"2026-12-31T18:00:59+00:00","price":0}]},
             {"id":"early","price":990,"deliveryChannel":"delivery","availableDeliveryWindows":[{"endDateUtc":"2026-12-31T12:00:59+00:00","price":0}]}]}]}"#,
         );
-        let (delivery, arrives) = treichel(&store, "96010300", &[("4442", 1)]).unwrap();
+        let (delivery, arrives) = treichel(&store, "96010300", &[("4442".into(), 1)]).unwrap();
         assert_eq!((delivery.fee, delivery.minimum), (Money(990), Money(20000)));
         assert_eq!(arrives.as_deref(), Some("2026-12-31T12:00"));
         assert!(
             treichel(
                 &Store(r#"{"logisticsInfo":[{"slas":[]}]}"#),
                 "01001000",
-                &[("4442", 1)]
+                &[("4442".into(), 1)]
             )
             .is_err()
         );
@@ -391,12 +410,34 @@ mod tests {
         );
         let store = Store(Box::leak(answer.into_boxed_str()));
         assert_eq!(
-            treichel(&store, "96010300", &[("1", 1), ("2", 1)])
+            treichel(&store, "96010300", &[("1".into(), 1), ("2".into(), 1)])
                 .unwrap()
                 .0
                 .fee,
             Money(990)
         );
+    }
+
+    #[test]
+    fn asks_for_the_fee_of_the_products_on_the_list() {
+        let store = StoreId::Nicolini;
+        let db = Db::in_memory().unwrap();
+        assert_eq!(goods(&db, store).unwrap(), []);
+        let product = |sku: &str, price: Option<i64>, max| Product {
+            price: price.map(Money),
+            max_quantity: max,
+            ..Product::new(store, sku, "P", "")
+        };
+        let (rare, common) = (product("1", Some(5), Some(2)), product("2", Some(5), None));
+        db.save_catalog(store, &[rare, common]).unwrap();
+        assert_eq!(goods(&db, store).unwrap(), [("2".into(), 1)]);
+        for (sku, price) in [("7", Some(5)), ("7", Some(5)), ("8", None)] {
+            let line = db.add_line("leite", 3).unwrap();
+            db.choose(line, store, Some(&product(sku, price, None)), 3, None)
+                .unwrap();
+        }
+        assert_eq!(goods(&db, store).unwrap(), [("7".into(), 6)]);
+        assert_eq!(goods(&db, StoreId::Peruzzo).unwrap(), []);
     }
 
     #[test]

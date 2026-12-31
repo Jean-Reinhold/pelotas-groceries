@@ -176,6 +176,7 @@ fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
                 &Delivery {
                     fee,
                     assumed: false,
+                    by_user: true,
                     ..known.unwrap_or_else(|| delivery::published(wanted.store))
                 },
             )

@@ -1,6 +1,6 @@
 //! Downloads the catalogues, searches them, and reads the prices of the chosen products again.
 
-use super::Tool;
+use super::{Tool, account::read_fee};
 use groceries::{
     candidates::{self, Match},
     catalog::Catalog,
@@ -8,6 +8,7 @@ use groceries::{
     db::Db,
     error::{Error, Result},
     money::Money,
+    optimize::Delivery,
     product::{Product, StoreId},
     refresh,
     store::{self, Platform, osuper::Osuper},
@@ -233,16 +234,18 @@ pub fn refresh_prices(tool: &Tool, wanted: &[StoreId]) -> Result<()> {
             "no line of the cart has a product at these stores yet",
         ));
     }
+    let known = db.deliveries()?;
+    let by_user = |store| known.get(&store).is_some_and(|fee: &Delivery| fee.by_user);
     let results: Vec<_> = thread::scope(|scope| {
         let jobs: Vec<_> = stores
             .into_iter()
             .map(|store| {
                 let job = scope.spawn(move || {
-                    refresh::refresh(
-                        db,
-                        store,
-                        &*store::open(store, tool.client(), &tool.sessions)?,
-                    )
+                    let source = store::open(store, tool.client(), &tool.sessions);
+                    let changes = source.and_then(|source| refresh::refresh(db, store, &*source));
+                    // The user knows better what the store charges.
+                    let fee = (!by_user(store)).then(|| read_fee(tool, store));
+                    (changes, fee)
                 });
                 (store, job)
             })
@@ -252,8 +255,8 @@ pub fn refresh_prices(tool: &Tool, wanted: &[StoreId]) -> Result<()> {
             .collect()
     });
     let mut failed = 0;
-    for (store, result) in results {
-        match result {
+    for (store, (changes, fee)) in results {
+        match changes {
             Ok(changes) if changes.is_empty() => println!("{store}: no price changed"),
             Ok(changes) => {
                 for change in changes {
@@ -272,6 +275,18 @@ pub fn refresh_prices(tool: &Tool, wanted: &[StoreId]) -> Result<()> {
                 failed += 1;
                 eprintln!("{store}: {error}. Its other prices are from before");
             }
+        }
+        match fee {
+            Some(Ok((now, _))) => {
+                let before = known.get(&store).map(|before| before.fee);
+                if before != Some(now.fee) {
+                    let before = before.map_or("unknown".into(), |fee| fee.to_string());
+                    println!("{store}: delivery: {before} -> {}", now.fee);
+                }
+            }
+            // The comparison still works with the old fee, or with an assumed one.
+            Some(Err(error)) => eprintln!("{store}: did not read the delivery fee: {error}"),
+            None => {}
         }
     }
     if failed > 0 {

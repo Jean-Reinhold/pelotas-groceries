@@ -182,8 +182,7 @@ mod tests {
         let fee = Delivery {
             fee: Money(990),
             minimum: Money(20000),
-            free_from: None,
-            assumed: false,
+            ..Delivery::default()
         };
         db.set_delivery(StoreId::Treichel, &fee).unwrap();
         assert_eq!(db.deliveries().unwrap(), [(StoreId::Treichel, fee)].into());

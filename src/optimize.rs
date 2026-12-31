@@ -17,6 +17,9 @@ pub struct Delivery {
     /// Nobody read this fee. It is the highest fee of the other stores.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub assumed: bool,
+    /// The user set this fee, so a refresh does not replace it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_user: bool,
 }
 
 impl Delivery {
@@ -284,7 +287,7 @@ mod tests {
             fee: Money(fee),
             minimum: Money(minimum),
             free_from: free_from.map(Money),
-            assumed: false,
+            ..Delivery::default()
         }
     }
 

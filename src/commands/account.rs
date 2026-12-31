@@ -3,13 +3,13 @@
 use super::{Tool, catalog::sync};
 use groceries::{
     browser::Browser,
-    carts::{self, OsuperCart, PeruzzoCart, StokCart},
+    carts,
     db::Db,
-    delivery,
+    delivery::{self, Quote},
     error::{Error, Result},
     http::Client,
     money::Money,
-    product::{Product, StoreId},
+    product::StoreId,
     session::{self, Cookies},
     setup::{self, Account},
     store::Platform,
@@ -102,18 +102,14 @@ impl SignIn<'_> {
     }
 }
 
-/// A product that the store can sell now, to ask for the delivery fee.
-fn sample(db: &Db, store: StoreId) -> Result<Product> {
-    let products = db.catalog(store)?;
-    let best = products
-        .into_iter()
-        .max_by_key(|p| p.max_quantity.unwrap_or(u32::MAX));
-    best.ok_or_else(|| {
-        Error::input(format!(
-            "no catalogue for {store}. Run: groceries sync {}",
-            store.slug()
-        ))
-    })
+/// Asks a store what it charges now, and saves it.
+pub fn read_fee(tool: &Tool, store: StoreId) -> Result<Quote> {
+    let (db, goods) = (&tool.db, delivery::goods(&tool.db, store)?);
+    let quote = carts::quote(&tool.client(), &tool.sessions, store, db.area()?, &goods)?;
+    db.set_delivery(store, &quote.0)?;
+    // An old time is worse than none, so this also clears it.
+    db.set_arrival(store, quote.1.as_deref().unwrap_or_default())?;
+    Ok(quote)
 }
 
 pub fn address(tool: &Tool, cep: Option<String>, neighbourhood: Option<String>) -> Result<()> {
@@ -124,27 +120,14 @@ pub fn address(tool: &Tool, cep: Option<String>, neighbourhood: Option<String>) 
     if let Some(name) = neighbourhood {
         db.set_neighbourhood(&name)?;
     }
-    let http = tool.client();
-    let mut fees = Vec::new();
-    if let Some(cep) = db.cep()? {
-        let answer = sample(db, StoreId::Treichel)
-            .and_then(|p| delivery::treichel(&http, &cep, &[(&p.sku, 1)]));
-        fees.push((StoreId::Treichel, answer));
-    }
-    if let Some(name) = db.neighbourhood()? {
-        let answer =
-            sample(db, StoreId::Nicolini).and_then(|p| delivery::nicolini(&http, &name, &p.sku));
-        fees.push((StoreId::Nicolini, answer.map(|fee| (fee, None))));
-    }
-    for (store, answer) in fees {
-        match answer {
-            Ok((fee, arrives)) => {
-                db.set_delivery(store, &fee)?;
-                if let Some(arrives) = arrives {
-                    db.set_arrival(store, &arrives)?;
-                }
-            }
-            Err(error) => eprintln!("{store}: {error}"),
+    let area = db.area()?;
+    // The other stores deliver to the address of the account.
+    for (store, is_known) in [
+        (StoreId::Treichel, area.cep.is_some()),
+        (StoreId::Nicolini, area.neighbourhood.is_some()),
+    ] {
+        if is_known && let Err(error) = read_fee(tool, store) {
+            eprintln!("{store}: {error}");
         }
     }
     show_deliveries(db)
@@ -298,20 +281,15 @@ pub fn login(tool: &Tool, store: StoreId, wait: u64, cookie: bool) -> Result<()>
 
 /// Saves what only the account of the user shows: the fee for its address, and the club prices.
 fn read_account(tool: &Tool, stores: &[StoreId]) -> Result<()> {
-    let (db, http, sessions) = (&tool.db, tool.client(), &tool.sessions);
+    let db = &tool.db;
     for &store in stores {
-        let (delivery, arrives) = match store.platform() {
-            Platform::Mercafacil => (PeruzzoCart::open(&http, sessions)?.delivery(None)?, None),
-            Platform::VipCommerce => StokCart::open(&http, sessions)?.delivery(1)?,
-            // Their fees depend on the area in the settings, and not on an account.
-            Platform::Vtex | Platform::WooCommerce => continue,
-            Platform::Osuper(shop) => OsuperCart::open(&http, sessions, shop)?.delivery()?,
-        };
-        db.set_delivery(store, &delivery)?;
-        // An old time is worse than none, so this also clears it.
-        db.set_arrival(store, arrives.as_deref().unwrap_or_default())?;
+        // This fee depends on the area in the settings, and not on the account.
+        if matches!(store.platform(), Platform::Vtex | Platform::WooCommerce) {
+            continue;
+        }
+        let (delivery, _) = read_fee(tool, store)?;
         if !store.club_is_open() {
-            // Peruzzo and Stok Center give the club price to every customer who is signed in.
+            // These stores give the club price to every customer who is signed in.
             let mut clubs = db.clubs()?;
             clubs.insert(store);
             db.set_clubs(&clubs)?;

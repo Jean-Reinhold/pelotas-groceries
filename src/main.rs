@@ -112,7 +112,8 @@ enum Command {
     },
     /// Set the stores whose club you are a member of. Without a store, clears the list
     Club { stores: Vec<StoreId> },
-    /// Read the prices of the chosen products again. Without a store, reads every store
+    /// Read the prices of the chosen products, the delivery fees and the first delivery times again.
+    /// Without a store, reads every store
     Refresh { stores: Vec<StoreId> },
     /// Price the cart at each store and at every combination, with delivery
     Compare {
@@ -221,7 +222,8 @@ fn run(cli: Cli) -> Result<()> {
                     fee,
                     minimum,
                     free_from,
-                    assumed: false,
+                    by_user: true,
+                    ..Delivery::default()
                 },
             )?;
             if let Some(arrives) = arrives {
