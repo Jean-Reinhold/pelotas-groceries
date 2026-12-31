@@ -223,13 +223,9 @@ pub fn peruzzo(answer: &Value, items: Option<Money>) -> Result<Delivery> {
         .ok_or_else(|| Error::data("Peruzzo does not deliver to the address of the account"))
 }
 
-/// Reads the fee of a Guanabara branch for the address of the account, and the end of the first free delivery window.
+/// Reads the fee of a branch on Osuper for the address of the account, and the end of the first free delivery window.
 /// AREA is null when the branch does not deliver there. DAYS lists the windows of each day.
-pub fn guanabara(
-    branch: StoreId,
-    area: &Value,
-    days: &Value,
-) -> Result<(Delivery, Option<String>)> {
+pub fn osuper(branch: StoreId, area: &Value, days: &Value) -> Result<(Delivery, Option<String>)> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Area {
@@ -262,7 +258,7 @@ pub fn guanabara(
         disabled: bool,
     }
     let unreadable = |e: serde_json::Error| {
-        Error::data(format!("cannot read the delivery fee of Guanabara: {e}"))
+        Error::data(format!("cannot read the delivery fee of {branch}: {e}"))
     };
     let area: Option<Area> = serde_json::from_value(area.clone()).map_err(unreadable)?;
     let area = area.ok_or_else(|| {
@@ -439,7 +435,7 @@ mod tests {
             {"date": "2026-12-31", "schedules": [{"endTime": "13:00", "disabled": true}, {"endTime": "15:00", "disabled": false}]},
             {"date": "2027-01-02", "schedules": []}
         ]);
-        let read = |area: &Value, days: &Value| guanabara(StoreId::GuanabaraDAlmeida, area, days);
+        let read = |area: &Value, days: &Value| osuper(StoreId::GuanabaraDAlmeida, area, days);
         let (rule, first) = read(&area(false, false), &days).unwrap();
         assert_eq!(
             (rule.fee, rule.minimum, rule.free_from, first.as_deref()),

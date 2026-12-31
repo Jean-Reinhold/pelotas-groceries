@@ -173,7 +173,7 @@ impl<H: Http> CatalogSource for Peruzzo<H> {
 }
 
 impl<H: Http> SingleSource for Peruzzo<H> {
-    fn read(&mut self, known: &Product) -> Result<Option<Product>> {
+    fn read(&self, known: &Product) -> Result<Option<Product>> {
         let page = match self.http.read(&known.url) {
             Ok(page) => page.body,
             Err(Error::Status { status: 404, .. }) => return Ok(None),

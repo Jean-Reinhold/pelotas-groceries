@@ -51,8 +51,8 @@ pub trait Cart {
     }
 
     /// What the user still has to do in the cart.
-    fn advice(&self) -> &'static str {
-        ""
+    fn advice(&self) -> String {
+        String::new()
     }
 }
 

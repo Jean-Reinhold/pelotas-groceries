@@ -153,7 +153,7 @@ fn parse_product(html: &str, known: &Product) -> Result<Option<Product>> {
 }
 
 impl<H: Http> SingleSource for Nicolini<H> {
-    fn read(&mut self, known: &Product) -> Result<Option<Product>> {
+    fn read(&self, known: &Product) -> Result<Option<Product>> {
         match self.http.read(&known.url) {
             Ok(page) => parse_product(&page.body, known),
             Err(Error::Status { status: 404, .. }) => Ok(None),

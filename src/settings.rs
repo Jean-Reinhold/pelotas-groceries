@@ -1,6 +1,7 @@
 //! What the tool knows about the user: the delivery address area, the club memberships, and the fees.
 
 use crate::{
+    carts::Area,
     db::{Db, from_json, now, to_json},
     error::{Error, Result},
     optimize::Delivery,
@@ -56,6 +57,13 @@ impl Db {
     pub fn set_neighbourhood(&self, name: &str) -> Result<()> {
         self.forget_delivery(StoreId::Nicolini)?;
         self.set_setting("neighbourhood", name.trim())
+    }
+
+    pub fn area(&self) -> Result<Area> {
+        Ok(Area {
+            cep: self.cep()?,
+            neighbourhood: self.neighbourhood()?,
+        })
     }
 
     /// The stores whose loyalty club the user is a member of.

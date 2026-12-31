@@ -3,7 +3,6 @@
 use super::Tool;
 use groceries::{
     candidates::{self, Match},
-    carts,
     catalog::Catalog,
     compare::active_clubs,
     db::Db,
@@ -11,33 +10,13 @@ use groceries::{
     money::Money,
     product::{Product, StoreId},
     refresh,
-    store::{
-        CatalogSource, SingleSource, guanabara::Guanabara, nicolini::Nicolini, peruzzo::Peruzzo,
-        stok::Stok, treichel::Treichel,
-    },
+    store::{self, Platform, osuper::Osuper},
     table::table,
 };
 use std::{collections::BTreeMap, thread, time::Duration};
 
 /// `sync` without a store downloads only catalogues that are older than this. Carts use prices that the tool reads again.
 const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
-
-fn source(tool: &Tool, store: StoreId) -> Result<Box<dyn CatalogSource>> {
-    let http = tool.client();
-    Ok(match store {
-        StoreId::Treichel => Box::new(Treichel { http }),
-        StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida => Box::new(Guanabara {
-            http,
-            branch: store,
-        }),
-        StoreId::Nicolini => Box::new(Nicolini { http }),
-        StoreId::Peruzzo => Box::new(Peruzzo { http }),
-        StoreId::StokCenter => Box::new(Stok {
-            http,
-            cookies: tool.sessions.get(carts::STOK)?,
-        }),
-    })
-}
 
 pub fn sync(tool: &Tool, stores: Vec<StoreId>) -> Result<()> {
     let db = &tool.db;
@@ -54,7 +33,7 @@ pub fn sync(tool: &Tool, stores: Vec<StoreId>) -> Result<()> {
     };
     let sources: Vec<_> = stores
         .iter()
-        .map(|store| Ok((*store, source(tool, *store)?)))
+        .map(|store| Ok((*store, store::open(*store, tool.client(), &tool.sessions)?)))
         .collect::<Result<_>>()?;
     let failed = thread::scope(|scope| {
         let jobs: Vec<_> = sources
@@ -138,9 +117,12 @@ fn read_live(tool: &Tool, terms: &[String], limit: usize, stores: &[StoreId]) ->
             .iter()
             .map(|(&branch, known)| {
                 let job = scope.spawn(move || {
+                    let Platform::Osuper(shop) = branch.platform() else {
+                        return Ok(());
+                    };
                     let skus: Vec<&str> = known.keys().map(String::as_str).collect();
                     let http = tool.client();
-                    let on_sale = Guanabara { http, branch }.prices(&skus)?;
+                    let on_sale = Osuper { http, shop }.prices(&skus)?;
                     let mut now: BTreeMap<&str, Product> = known
                         .iter()
                         .map(|(sku, product)| (sku.as_str(), refresh::not_sold(product)))
@@ -256,7 +238,11 @@ pub fn refresh_prices(tool: &Tool, wanted: &[StoreId]) -> Result<()> {
             .into_iter()
             .map(|store| {
                 let job = scope.spawn(move || {
-                    refresh::refresh(db, store, single_source(tool, store)?.as_mut())
+                    refresh::refresh(
+                        db,
+                        store,
+                        &*store::open(store, tool.client(), &tool.sessions)?,
+                    )
                 });
                 (store, job)
             })
@@ -293,18 +279,4 @@ pub fn refresh_prices(tool: &Tool, wanted: &[StoreId]) -> Result<()> {
     } else {
         Ok(())
     }
-}
-
-fn single_source(tool: &Tool, store: StoreId) -> Result<Box<dyn SingleSource>> {
-    let http = tool.client();
-    Ok(match store {
-        StoreId::Treichel => Box::new(Treichel { http }),
-        StoreId::Nicolini => Box::new(Nicolini { http }),
-        StoreId::Peruzzo => Box::new(Peruzzo { http }),
-        StoreId::StokCenter => Box::new(Stok {
-            http,
-            cookies: tool.sessions.get(carts::STOK)?,
-        }),
-        branch => Box::new(Guanabara { http, branch }),
-    })
 }

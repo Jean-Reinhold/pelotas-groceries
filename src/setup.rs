@@ -8,6 +8,7 @@ use crate::{
     error::{Error, Result},
     product::StoreId,
     session::Cookies,
+    store::osuper,
 };
 use std::io::{BufRead, Write};
 
@@ -34,7 +35,7 @@ pub const ACCOUNTS: [Account; 4] = [
     },
     Account {
         name: "Guanabara",
-        key: carts::GUANABARA,
+        key: osuper::DOM_PEDRO.account,
         login: "https://smguanabaraonline.com.br/",
         stores: &[StoreId::GuanabaraDomPedro, StoreId::GuanabaraDAlmeida],
         cookies: &["at", "rt"],

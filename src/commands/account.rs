@@ -3,7 +3,7 @@
 use super::{Tool, catalog::sync};
 use groceries::{
     browser::Browser,
-    carts::{self, GuanabaraCart, PeruzzoCart, StokCart},
+    carts::{self, OsuperCart, PeruzzoCart, StokCart},
     db::Db,
     delivery,
     error::{Error, Result},
@@ -12,6 +12,7 @@ use groceries::{
     product::{Product, StoreId},
     session::{self, Cookies},
     setup::{self, Account},
+    store::Platform,
     table::table,
 };
 use std::{
@@ -299,12 +300,12 @@ pub fn login(tool: &Tool, store: StoreId, wait: u64, cookie: bool) -> Result<()>
 fn read_account(tool: &Tool, stores: &[StoreId]) -> Result<()> {
     let (db, http, sessions) = (&tool.db, tool.client(), &tool.sessions);
     for &store in stores {
-        let (delivery, arrives) = match store {
-            StoreId::Peruzzo => (PeruzzoCart::open(&http, sessions)?.delivery(None)?, None),
-            StoreId::StokCenter => StokCart::open(&http, sessions)?.delivery(1)?,
+        let (delivery, arrives) = match store.platform() {
+            Platform::Mercafacil => (PeruzzoCart::open(&http, sessions)?.delivery(None)?, None),
+            Platform::VipCommerce => StokCart::open(&http, sessions)?.delivery(1)?,
             // Their fees depend on the area in the settings, and not on an account.
-            StoreId::Treichel | StoreId::Nicolini => continue,
-            branch => GuanabaraCart::open(&http, sessions, branch)?.delivery()?,
+            Platform::Vtex | Platform::WooCommerce => continue,
+            Platform::Osuper(shop) => OsuperCart::open(&http, sessions, shop)?.delivery()?,
         };
         db.set_delivery(store, &delivery)?;
         // An old time is worse than none, so this also clears it.

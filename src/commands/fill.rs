@@ -3,10 +3,10 @@
 use super::Tool;
 use groceries::{
     approval::FillState,
-    carts::{GuanabaraCart, NicoliniCart, PeruzzoCart, StokCart, TreichelCart},
+    carts,
     compare::Order,
     error::{Error, Result},
-    fill::{self, Cart, Item},
+    fill::{self, Item},
     product::StoreId,
 };
 use std::{
@@ -74,13 +74,7 @@ pub fn fill_carts(tool: &Tool, wait: u64) -> Result<()> {
 
 fn fill_cart(tool: &Tool, order: &Order, items: &[Item]) -> Result<String> {
     let (db, http, sessions) = (&tool.db, &tool.client(), &tool.sessions);
-    let mut cart: Box<dyn Cart + '_> = match order.store {
-        StoreId::Treichel => Box::new(TreichelCart::open(http, sessions, db.cep()?)?),
-        StoreId::Nicolini => Box::new(NicoliniCart::open(http, sessions, db.neighbourhood()?)?),
-        StoreId::Peruzzo => Box::new(PeruzzoCart::open(http, sessions)?),
-        StoreId::StokCenter => Box::new(StokCart::open(http, sessions)?),
-        branch => Box::new(GuanabaraCart::open(http, sessions, branch)?),
-    };
+    let mut cart = carts::open(http, sessions, order.store, db.area()?)?;
     let mut message = fill::fill(cart.as_mut(), items)?;
     match (cart.fee(items), order.delivery) {
         (Ok(Some(now)), Some(planned)) if now != planned => {
@@ -89,6 +83,6 @@ fn fill_cart(tool: &Tool, order: &Order, items: &[Item]) -> Result<String> {
         (Ok(Some(_)), _) => {}
         _ => message += " Check the delivery fee before you pay.",
     }
-    message += cart.advice();
+    message += &cart.advice();
     Ok(message)
 }

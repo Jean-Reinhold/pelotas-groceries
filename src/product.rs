@@ -45,14 +45,6 @@ impl StoreId {
         )
     }
 
-    /// The catalogue of the store has no prices. The tool reads them for the products that it needs.
-    pub fn is_live(self) -> bool {
-        matches!(
-            self,
-            StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida
-        )
-    }
-
     /// The name for people.
     pub fn name(self) -> &'static str {
         match self {

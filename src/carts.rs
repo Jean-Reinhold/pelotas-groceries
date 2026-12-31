@@ -11,7 +11,7 @@ use crate::{
     optimize::Delivery,
     product::StoreId,
     session::{Cookies, Sessions, header, renew},
-    store::{guanabara, stok},
+    store::{Platform, osuper, stok},
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -19,7 +19,6 @@ use std::sync::LazyLock;
 
 /// The names of the stores in the file with the sign-ins.
 pub const TREICHEL: &str = "treichel";
-pub const GUANABARA: &str = "guanabara";
 pub const NICOLINI: &str = "nicolini";
 pub const PERUZZO: &str = "peruzzo";
 pub const STOK: &str = "stok-center";
@@ -235,8 +234,8 @@ impl<'a, H: Http> NicoliniCart<'a, H> {
 }
 
 impl<H: Http> Cart for NicoliniCart<'_, H> {
-    fn advice(&self) -> &'static str {
-        " Choose your neighbourhood there, because the store selects another one."
+    fn advice(&self) -> String {
+        " Choose your neighbourhood there, because the store selects another one.".into()
     }
 
     fn read(&mut self) -> Result<HeldItems> {
@@ -501,38 +500,39 @@ impl<H: Http> Cart for StokCart<'_, H> {
     }
 }
 
-/// Guanabara keeps one cart per branch with the account, so the user has to be signed in.
-pub struct GuanabaraCart<'a, H> {
+/// A shop on Osuper keeps one cart per branch with the account, so the user has to be signed in.
+pub struct OsuperCart<'a, H> {
     http: &'a H,
     token: String,
-    branch: StoreId,
+    shop: &'static osuper::Shop,
 }
 
 /// The cookies with the access token and the token that renews it.
 const ACCESS: &str = "at";
 const REFRESH: &str = "rt";
 
-impl<'a, H: Http> GuanabaraCart<'a, H> {
+impl<'a, H: Http> OsuperCart<'a, H> {
     /// Checks the sign-in. The access token lasts 30 days, so this asks for a new one when the store does not take it.
-    pub fn open(http: &'a H, sessions: &Sessions, branch: StoreId) -> Result<Self> {
-        let mut cookies = sessions.get(GUANABARA)?;
+    pub fn open(http: &'a H, sessions: &Sessions, shop: &'static osuper::Shop) -> Result<Self> {
+        let mut cookies = sessions.get(shop.account)?;
         let token = |cookies: &Cookies, name: &str| {
             crate::session::decode(cookies.get(name).map_or("", String::as_str))
         };
-        let mut cart = GuanabaraCart {
+        let mut cart = OsuperCart {
             http,
             token: token(&cookies, ACCESS),
-            branch,
+            shop,
         };
         if !cart.token.is_empty() && cart.is_customer()? {
             return Ok(cart);
         }
         let refresh = token(&cookies, REFRESH);
         if refresh.is_empty() {
-            return Err(no_sign_in(branch));
+            return Err(no_sign_in(shop.store));
         }
-        let answer = guanabara::ask(
+        let answer = osuper::ask(
             http,
+            shop,
             None,
             "mutation RefreshSessionMutation($refreshToken: String!) {
                 refreshSession(refreshToken: $refreshToken) { token refreshToken } }",
@@ -540,24 +540,24 @@ impl<'a, H: Http> GuanabaraCart<'a, H> {
         )?;
         let new = &answer["data"]["refreshSession"];
         let Some(access) = new["token"].as_str() else {
-            return Err(no_sign_in(branch));
+            return Err(no_sign_in(shop.store));
         };
         cart.token = access.to_string();
         cookies.insert(ACCESS.into(), access.into());
         if let Some(refresh) = new["refreshToken"].as_str() {
             cookies.insert(REFRESH.into(), refresh.into());
         }
-        sessions.save(GUANABARA, &cookies)?;
+        sessions.save(shop.account, &cookies)?;
         if cart.is_customer()? {
             Ok(cart)
         } else {
-            Err(no_sign_in(branch))
+            Err(no_sign_in(shop.store))
         }
     }
 
     fn is_customer(&self) -> Result<bool> {
         let query = "query Customer { customerViewer { id } }";
-        match guanabara::ask(self.http, Some(&self.token), query, json!({})) {
+        match osuper::ask(self.http, self.shop, Some(&self.token), query, json!({})) {
             // The store answers an old token with an error in the data.
             Ok(answer) => Ok(!answer["data"]["customerViewer"].is_null()),
             Err(Error::Refused { status: 401, .. }) => Ok(false),
@@ -566,9 +566,10 @@ impl<'a, H: Http> GuanabaraCart<'a, H> {
     }
 
     fn shop(&self, query: &str, mut variables: Value) -> Result<Value> {
-        variables["storeId"] = json!(guanabara::shop_id(self.branch));
-        graphql(guanabara::ask(
+        variables["storeId"] = json!(self.shop.id);
+        graphql(osuper::ask(
             self.http,
+            self.shop,
             Some(&self.token),
             query,
             variables,
@@ -599,22 +600,20 @@ impl<'a, H: Http> GuanabaraCart<'a, H> {
             Value::Null => &json!([]),
             days => days,
         };
-        delivery::guanabara(self.branch, &address["deliveryArea"], days)
+        delivery::osuper(self.shop.store, &address["deliveryArea"], days)
     }
 }
 
-impl<H: Http> Cart for GuanabaraCart<'_, H> {
+impl<H: Http> Cart for OsuperCart<'_, H> {
     fn amount(&self, item: &Item) -> i64 {
         i64::from(item.packs) * item.weight()
     }
 
-    fn advice(&self) -> &'static str {
-        match self.branch {
-            StoreId::GuanabaraDAlmeida => {
-                " On the website, choose the branch D. Almeida to see it."
-            }
-            _ => " On the website, choose the branch Dom Pedro to see it.",
-        }
+    fn advice(&self) -> String {
+        format!(
+            " On the website, choose the branch {} to see it.",
+            self.shop.branch
+        )
     }
 
     fn read(&mut self) -> Result<HeldItems> {
@@ -647,19 +646,43 @@ impl<H: Http> Cart for GuanabaraCart<'_, H> {
     }
 }
 
+/// Where the user lives. Treichel and Nicolini calculate their fee with it, and the other stores with the address of
+/// the account.
+#[derive(Clone, Debug, Default)]
+pub struct Area {
+    pub cep: Option<String>,
+    pub neighbourhood: Option<String>,
+}
+
+/// Opens the cart of the user at a store.
+pub fn open<'a>(
+    http: &'a impl Http,
+    sessions: &Sessions,
+    store: StoreId,
+    area: Area,
+) -> Result<Box<dyn Cart + 'a>> {
+    Ok(match store.platform() {
+        Platform::Vtex => Box::new(TreichelCart::open(http, sessions, area.cep)?),
+        Platform::Osuper(shop) => Box::new(OsuperCart::open(http, sessions, shop)?),
+        Platform::WooCommerce => Box::new(NicoliniCart::open(http, sessions, area.neighbourhood)?),
+        Platform::Mercafacil => Box::new(PeruzzoCart::open(http, sessions)?),
+        Platform::VipCommerce => Box::new(StokCart::open(http, sessions)?),
+    })
+}
+
 /// Whether the store takes the saved sign-in. Nicolini needs none.
 pub fn is_signed_in(http: &impl Http, sessions: &Sessions, store: StoreId) -> Result<bool> {
-    let opened = match store {
-        StoreId::Treichel => {
+    let opened = match store.platform() {
+        Platform::Vtex => {
             if vtex_id(&sessions.get(TREICHEL)?).is_none() {
                 return Ok(false);
             }
             return Ok(TreichelCart::open(http, sessions, None)?.has_customer);
         }
-        StoreId::Nicolini => Ok(()),
-        StoreId::Peruzzo => PeruzzoCart::open(http, sessions).map(drop),
-        StoreId::StokCenter => StokCart::open(http, sessions).map(drop),
-        branch => GuanabaraCart::open(http, sessions, branch).map(drop),
+        Platform::WooCommerce => Ok(()),
+        Platform::Mercafacil => PeruzzoCart::open(http, sessions).map(drop),
+        Platform::VipCommerce => StokCart::open(http, sessions).map(drop),
+        Platform::Osuper(shop) => OsuperCart::open(http, sessions, shop).map(drop),
     };
     match opened {
         Ok(()) => Ok(true),
@@ -672,20 +695,20 @@ pub fn is_signed_in(http: &impl Http, sessions: &Sessions, store: StoreId) -> Re
 /// cart, so only the local page uses it, and no message shows it.
 pub fn link(sessions: &Sessions, store: StoreId) -> Result<String> {
     let missing = || Error::input(format!("{store} has no cart yet"));
-    Ok(match store {
-        StoreId::Treichel => {
+    Ok(match store.platform() {
+        Platform::Vtex => {
             let cookies = sessions.get(TREICHEL)?;
             let id = vtex_id(&cookies).ok_or_else(missing)?;
             format!("https://delivery.atacadotreichel.com.br/checkout/?orderFormId={id}#/cart")
         }
-        StoreId::Nicolini => {
+        Platform::WooCommerce => {
             let cookies = sessions.get(NICOLINI)?;
             let token = cookies.get(WOO_CART).ok_or_else(missing)?;
             format!("https://pelotas.supernicolini.com.br/carrinho/?session={token}")
         }
-        StoreId::Peruzzo => "https://www.compreperuzzo.com.br/pelotas/checkout/carrinho".into(),
-        StoreId::StokCenter => format!("{}/carrinho", stok::HOST),
-        _ => "https://smguanabaraonline.com.br/".into(),
+        Platform::Mercafacil => "https://www.compreperuzzo.com.br/pelotas/checkout/carrinho".into(),
+        Platform::VipCommerce => format!("{}/carrinho", stok::HOST),
+        Platform::Osuper(shop) => format!("{}/", shop.host),
     })
 }
 
@@ -813,7 +836,7 @@ mod tests {
         let sessions = Temporary::create();
         sessions
             .0
-            .save(GUANABARA, &cookies(&[("at", "old"), ("rt", "r%3D")]))
+            .save("guanabara", &cookies(&[("at", "old"), ("rt", "r%3D")]))
             .unwrap();
         let http = store(&[
             (
@@ -831,7 +854,7 @@ mod tests {
                 r#"{"data":null,"errors":[{"message":"Produto indisponível"}]}"#,
             ),
         ]);
-        let mut cart = GuanabaraCart::open(&http, &sessions.0, StoreId::GuanabaraDAlmeida).unwrap();
+        let mut cart = OsuperCart::open(&http, &sessions.0, &osuper::D_ALMEIDA).unwrap();
         let mut banana = item("5", 8);
         banana.product.by_weight = true;
         banana.product.content = Some(Content::new(0.1, Unit::Kilogram));
@@ -842,7 +865,7 @@ mod tests {
         assert!(sent[1].2.contains(r#""refreshToken":"r=""#));
         assert!(sent[3].1.contains("Bearer new"));
         assert!(sent[3].2.contains(r#""quantity":0.8,"storeId":"1392""#));
-        let saved = sessions.0.get(GUANABARA).unwrap();
+        let saved = sessions.0.get("guanabara").unwrap();
         assert_eq!((saved["at"].as_str(), saved["rt"].as_str()), ("new", "r2"));
     }
 

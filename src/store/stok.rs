@@ -217,7 +217,7 @@ fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
 }
 
 impl<H: Http> SingleSource for Stok<H> {
-    fn read(&mut self, known: &Product) -> Result<Option<Product>> {
+    fn read(&self, known: &Product) -> Result<Option<Product>> {
         let mut answer = match self.read_json(&format!("/produtos/{}/detalhes", known.sku)) {
             Ok(answer) => answer,
             Err(Error::Status { status: 404, .. }) => return Ok(None),
