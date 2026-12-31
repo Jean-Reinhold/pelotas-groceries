@@ -1,4 +1,5 @@
-//! The shops on Osuper: Supermercado Guanabara has two branches in Pelotas, Dom Pedro and D. Almeida.
+//! The shops on Osuper: Supermercado Guanabara with the branches Dom Pedro and D. Almeida, and GB Mix, the wholesale
+//! store of the same group.
 //!
 //! The public sitemap lists every product, but no prices. The service behind the pages gives the price of a product by its ID.
 
@@ -47,6 +48,15 @@ pub static D_ALMEIDA: Shop = Shop {
     id: "1392",
     branch: "D. Almeida",
     ..GUANABARA
+};
+pub static GB_MIX: Shop = Shop {
+    store: StoreId::GbMix,
+    account: "gb-mix",
+    host: "https://gbmixonline.com.br",
+    service: "https://api.gbmixonline.com.br/storefront/graphql",
+    id: "1400",
+    club: "686",
+    branch: "Quartier",
 };
 
 pub struct Osuper<H> {
@@ -401,22 +411,59 @@ mod tests {
     }
 
     #[test]
+    fn every_branch_asks_its_own_shop() {
+        struct Sent(std::sync::Mutex<Vec<(String, Value)>>);
+        impl Http for Sent {
+            fn send(&self, request: &Request) -> Result<crate::http::Response> {
+                let body: Value = serde_json::from_str(request.json.as_ref().unwrap()).unwrap();
+                let store = body["variables"]["storeId"].clone();
+                self.0.lock().unwrap().push((request.host(), store));
+                Ok(crate::http::Response {
+                    status: 200,
+                    headers: vec![],
+                    body: r#"{"data":{"publicViewer":{"id":"x","p0":null}}}"#.into(),
+                })
+            }
+        }
+        let asked = [&DOM_PEDRO, &D_ALMEIDA, &GB_MIX].map(|shop| {
+            let osuper = Osuper {
+                http: Sent(Default::default()),
+                shop,
+            };
+            assert_eq!(osuper.prices(&["1"]).unwrap(), []);
+            osuper.http.0.into_inner().unwrap().remove(0)
+        });
+        let guanabara = "api.smguanabaraonline.com.br".to_string();
+        assert_eq!(
+            asked,
+            [
+                (guanabara.clone(), json!("229")),
+                (guanabara, json!("1392")),
+                ("api.gbmixonline.com.br".into(), json!("1400"))
+            ]
+        );
+    }
+
+    #[test]
     fn reads_the_club_price_and_its_limit() {
-        let read = |unit: &str, min: f64, offer: &str| {
+        let at = |shop: &Shop, unit: &str, min: f64, offer: &str| {
             let price = r#""price":9.98,"promotion":true,"promotionalPrice":7.99"#;
             let hit: Hit = serde_json::from_str(&hit("1", unit, price, min, 900.0, offer)).unwrap();
-            let product = hit.product(&D_ALMEIDA).unwrap();
+            let product = hit.product(shop).unwrap();
             (
                 product.price.unwrap().0,
                 product.club_price.map(|price| price.0),
                 product.club_limit,
             )
         };
+        let read = |unit: &str, min: f64, offer: &str| at(&D_ALMEIDA, unit, min, offer);
         let club = r#"{"promotionPrice":6.99,"minQuantity":null,"maxQuantity":10,"promotion":{"type":"REGULAR","personaId":"457"}}"#;
         assert_eq!(read("KG", 0.2, club), (799, Some(699), Some(50)));
         assert_eq!(read("UN", 1.0, club), (799, Some(699), Some(10)));
         let no_limit = r#"{"promotionPrice":6.99,"minQuantity":null,"maxQuantity":null,"promotion":{"type":"REGULAR","personaId":null}}"#;
         assert_eq!(read("UN", 1.0, no_limit), (799, Some(699), None));
+        // Each shop has its own club.
+        assert_eq!(at(&GB_MIX, "UN", 1.0, club), (799, None, None));
         // Offers for other customers, for several units, or without a lower price.
         for other in [
             "null",

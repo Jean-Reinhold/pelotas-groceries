@@ -20,7 +20,7 @@ pub fn published(store: StoreId) -> Delivery {
         // "Compra Mínima de R$200,00" on the home page.
         StoreId::Treichel => Money(20000),
         // "Valor mínimo para compras com entrega: R$ 50,00" on the delivery page.
-        StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida => Money(5000),
+        StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida | StoreId::GbMix => Money(5000),
         _ => Money::ZERO,
     };
     // The fast delivery of Stok Center costs this for up to 25 units. It shows other fees only after a sign-in.

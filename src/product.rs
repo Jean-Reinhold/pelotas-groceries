@@ -10,16 +10,18 @@ pub enum StoreId {
     Treichel,
     GuanabaraDomPedro,
     GuanabaraDAlmeida,
+    GbMix,
     Nicolini,
     Peruzzo,
     StokCenter,
 }
 
 impl StoreId {
-    pub const ALL: [StoreId; 6] = [
+    pub const ALL: [StoreId; 7] = [
         StoreId::Treichel,
         StoreId::GuanabaraDomPedro,
         StoreId::GuanabaraDAlmeida,
+        StoreId::GbMix,
         StoreId::Nicolini,
         StoreId::Peruzzo,
         StoreId::StokCenter,
@@ -31,6 +33,7 @@ impl StoreId {
             StoreId::Treichel => "treichel",
             StoreId::GuanabaraDomPedro => "guanabara-dom-pedro",
             StoreId::GuanabaraDAlmeida => "guanabara-d-almeida",
+            StoreId::GbMix => "gb-mix",
             StoreId::Nicolini => "nicolini",
             StoreId::Peruzzo => "peruzzo",
             StoreId::StokCenter => "stok-center",
@@ -51,6 +54,7 @@ impl StoreId {
             StoreId::Treichel => "Treichel",
             StoreId::GuanabaraDomPedro => "Guanabara Dom Pedro",
             StoreId::GuanabaraDAlmeida => "Guanabara D. Almeida",
+            StoreId::GbMix => "GB Mix",
             StoreId::Nicolini => "Nicolini",
             StoreId::Peruzzo => "Peruzzo",
             StoreId::StokCenter => "Stok Center",

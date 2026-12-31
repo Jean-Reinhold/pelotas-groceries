@@ -24,7 +24,7 @@ pub struct Account {
 }
 
 /// Nicolini fills a cart without an account.
-pub const ACCOUNTS: [Account; 4] = [
+pub const ACCOUNTS: [Account; 5] = [
     Account {
         name: "Treichel",
         key: carts::TREICHEL,
@@ -38,6 +38,13 @@ pub const ACCOUNTS: [Account; 4] = [
         key: osuper::DOM_PEDRO.account,
         login: "https://smguanabaraonline.com.br/",
         stores: &[StoreId::GuanabaraDomPedro, StoreId::GuanabaraDAlmeida],
+        cookies: &["at", "rt"],
+    },
+    Account {
+        name: "GB Mix",
+        key: osuper::GB_MIX.account,
+        login: "https://gbmixonline.com.br/",
+        stores: &[StoreId::GbMix],
         cookies: &["at", "rt"],
     },
     Account {
@@ -201,6 +208,7 @@ mod tests {
                 StoreId::Treichel,
                 StoreId::GuanabaraDomPedro,
                 StoreId::GuanabaraDAlmeida,
+                StoreId::GbMix,
                 StoreId::Peruzzo,
                 StoreId::StokCenter
             ]

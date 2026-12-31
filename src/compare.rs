@@ -200,7 +200,7 @@ impl Comparison {
                 }
             })
             .filter(|plan: &Plan| {
-                // Both branches of Guanabara share one cart in the browser.
+                // Nobody wants two deliveries of the same shop, and its website shows the cart of one branch only.
                 let has = |store| plan.orders.iter().any(|order| order.store == store);
                 !(has(StoreId::GuanabaraDomPedro) && has(StoreId::GuanabaraDAlmeida))
             })

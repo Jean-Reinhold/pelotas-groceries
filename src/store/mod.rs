@@ -44,6 +44,7 @@ impl StoreId {
             StoreId::Treichel => Platform::Vtex,
             StoreId::GuanabaraDomPedro => Platform::Osuper(&osuper::DOM_PEDRO),
             StoreId::GuanabaraDAlmeida => Platform::Osuper(&osuper::D_ALMEIDA),
+            StoreId::GbMix => Platform::Osuper(&osuper::GB_MIX),
             StoreId::Nicolini => Platform::WooCommerce,
             StoreId::Peruzzo => Platform::Mercafacil,
             StoreId::StokCenter => Platform::VipCommerce,
