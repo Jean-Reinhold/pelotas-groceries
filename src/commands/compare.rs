@@ -52,9 +52,16 @@ pub fn compare(db: &Db, all: bool, json: bool) -> Result<()> {
             .to_string()
     };
     let mut rows = vec![
-        ["STORES", "ITEMS", "DELIVERY", "TOTAL", "MISSING"]
-            .map(String::from)
-            .to_vec(),
+        [
+            "STORES",
+            "ITEMS",
+            "DELIVERY",
+            "TOTAL",
+            "ARRIVES BY",
+            "MISSING",
+        ]
+        .map(String::from)
+        .to_vec(),
     ];
     for plan in shown {
         let delivery: Money = plan.orders.iter().filter_map(|o| o.delivery).sum();
@@ -66,6 +73,9 @@ pub fn compare(db: &Db, all: bool, json: bool) -> Result<()> {
                 if assumed(plan) { " (assumed)" } else { "" }
             ),
             plan.total.to_string(),
+            result
+                .arrives(plan)
+                .map_or("unknown".into(), |time| time.replace('T', " ")),
             missing(plan),
         ]);
     }

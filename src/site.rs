@@ -91,7 +91,6 @@ pub fn data(db: &Db) -> Result<Value> {
             .map(|plan| plan.orders.iter().map(|o| o.store).collect::<Vec<_>>())
     );
     data["fills"] = json!(db.fills()?);
-    data["arrivals"] = json!(db.arrivals()?);
     data["open_clubs"] = json!(
         StoreId::ALL
             .iter()
@@ -451,14 +450,14 @@ mod tests {
         decide(
             &db,
             "/delivery",
-            r#"{"store":"guanabara-dom-pedro","fee":"12,90","arrives":"2026-12-31T18:00"}"#,
+            r#"{"store":"guanabara-dom-pedro","fee":"12,90","arrives":"2099-12-31T18:00"}"#,
         )
         .unwrap();
         let saved = db.deliveries().unwrap()[&StoreId::GuanabaraDomPedro];
         assert_eq!((saved.fee, saved.minimum), (Money(1290), Money(5000)));
         assert_eq!(
             db.arrivals().unwrap()[&StoreId::GuanabaraDomPedro],
-            "2026-12-31T18:00"
+            "2099-12-31T18:00"
         );
         assert!(decide(&db, "/delivery", r#"{"store":"peruzzo","fee":"free"}"#).is_err());
 

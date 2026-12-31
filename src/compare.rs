@@ -18,6 +18,8 @@ pub struct Comparison {
     /// The fee per store. A store without an entry has an unknown fee, which counts as zero.
     /// Its published minimum order still applies.
     pub deliveries: BTreeMap<StoreId, Delivery>,
+    /// When the first delivery of each store arrives at the latest. A store without an entry shows no time.
+    pub arrivals: BTreeMap<StoreId, String>,
     /// The stores whose club prices count.
     pub clubs: BTreeSet<StoreId>,
     /// Plans whose delivery fees are all known. The best plan comes first.
@@ -208,6 +210,7 @@ impl Comparison {
         Comparison {
             lines,
             deliveries,
+            arrivals: BTreeMap::new(),
             clubs,
             plans,
             incomplete,
@@ -225,7 +228,20 @@ impl Comparison {
         }
         let mut deliveries = db.deliveries()?;
         assume_fees(&mut deliveries);
-        Ok(Comparison::new(lines, deliveries, active_clubs(db)?))
+        Ok(Comparison {
+            arrivals: db.arrivals()?,
+            ..Comparison::new(lines, deliveries, active_clubs(db)?)
+        })
+    }
+
+    /// When the last order of a plan arrives. None when a store shows no time.
+    pub fn arrives(&self, plan: &Plan) -> Option<&str> {
+        let times = plan.orders.iter().map(|o| self.arrivals.get(&o.store));
+        times
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .max()
+            .map(String::as_str)
     }
 
     /// How many chosen products have a price that is older than a day. Prices often change every day.
@@ -481,6 +497,23 @@ mod tests {
         );
         // Stok Center publishes a higher fee for its fast delivery.
         assert_eq!(fees[&StoreId::StokCenter].fee, Money(1490));
+    }
+
+    #[test]
+    fn a_plan_arrives_with_its_last_order() {
+        use StoreId::{Nicolini, Treichel};
+        let lines = vec![
+            line(1, [choice(Treichel, 100, None, 1, None)]),
+            line(2, [choice(Nicolini, 100, None, 1, None)]),
+        ];
+        let fees = [(Treichel, fee(0)), (Nicolini, fee(0))].into();
+        let mut result = Comparison::new(lines, fees, BTreeSet::new());
+        let both = result.plans[0].clone();
+        assert_eq!(both.orders.len(), 2);
+        result.arrivals = [(Treichel, "2099-01-02T12:00".into())].into();
+        assert_eq!(result.arrives(&both), None);
+        result.arrivals.insert(Nicolini, "2099-01-01T20:00".into());
+        assert_eq!(result.arrives(&both), Some("2099-01-02T12:00"));
     }
 
     #[test]

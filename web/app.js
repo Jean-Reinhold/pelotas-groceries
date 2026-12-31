@@ -25,10 +25,8 @@ const readable = name => together(/[a-zà-ú]/.test(name.replace(/\d+[a-z]+/g, '
 const without = plan => list(plan.missing.map(id => title(data.lines.find(line => line.id === id))))
 const current = () => data.plans.find(plan => key(plan) === chosen) ?? data.plans[0]
 
-// Arrival times are local, such as "2026-12-31T12:00", so texts compare like times. A past time says nothing.
-const pad = number => String(number).padStart(2, '0')
-const nowText = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}` }
-const arrival = store => (data.arrivals[store] > nowText() ? data.arrivals[store] : null)
+// Arrival times are in the time of Pelotas, such as "2026-12-31T12:00", so texts compare like times.
+const arrival = store => data.arrivals[store] ?? null
 const arrives = plan => plan.orders.map(order => arrival(order.store)).reduce((last, time) => (last && time ? (time > last ? time : last) : null))
 const dayTime = time => new Date(time).toLocaleString('en-GB', {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})
 
