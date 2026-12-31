@@ -16,6 +16,9 @@ pub enum Error {
     /// The store sent something that the adapter does not understand.
     #[error("{0}")]
     Data(String),
+    /// A cart lost everything that the tool put there. Only the user knows whether that is a paid order.
+    #[error("The products of the last fill are no longer in this cart. Did you pay for them?")]
+    Gone,
     /// The user asked for something that cannot work.
     #[error("{0}")]
     Input(String),

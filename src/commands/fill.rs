@@ -4,10 +4,8 @@ use super::Tool;
 use groceries::{
     approval::FillState,
     carts,
-    compare::{Order, Plan},
     error::{Error, Result},
-    fill::{self, Cart, Item},
-    http::Client,
+    fill,
     product::StoreId,
 };
 use std::{
@@ -38,7 +36,13 @@ pub fn fill_carts(tool: &Tool, wait: u64, again: &[StoreId]) -> Result<()> {
     lock.lock()?;
     if db.waits_for_fill()? {
         let plan = db.approved()?.ok_or_else(ended)?;
-        run(tool, &plan)?;
+        let area = db.area()?;
+        // One client for each store, so that they do not wait for each other.
+        let clients = StoreId::ALL.map(|store| (store, tool.client()));
+        let clients = BTreeMap::from(clients);
+        fill::run(db, &plan, &|store| {
+            carts::open(&clients[&store], &tool.sessions, store, area.clone())
+        })?;
     }
     report(tool)
 }
@@ -76,72 +80,4 @@ fn report(tool: &Tool) -> Result<()> {
         "Every cart is ready. The page has a link to each one. Nothing is ordered until the user pays."
     );
     Ok(())
-}
-
-fn run(tool: &Tool, plan: &Plan) -> Result<()> {
-    let (db, area) = (&tool.db, tool.db.area()?);
-    let old = db.stores_with_placed()?;
-    let ordered = plan.orders.iter().map(|order| order.store);
-    let clients: BTreeMap<StoreId, Client> = (old.iter().copied().chain(ordered))
-        .map(|store| (store, tool.client()))
-        .collect();
-    let open = |store: StoreId| carts::open(&clients[&store], &tool.sessions, store, area.clone());
-
-    // Asks before the first change. Otherwise the new carts could have products that the user paid at another store.
-    let mut gone = false;
-    for &store in &old {
-        // A store that does not answer fails below.
-        if open(store)
-            .is_ok_and(|mut cart| fill::is_gone(db, store, cart.as_mut()).unwrap_or_default())
-        {
-            gone = true;
-            let question =
-                "The products of the last fill are no longer in this cart. Did you pay for them?";
-            db.set_fill(store, FillState::Gone, question)?;
-        }
-    }
-    if gone {
-        return Ok(());
-    }
-    // One store that fails does not stop the others.
-    let save = |store: StoreId, result: Result<String>| match result {
-        Ok(message) => db.set_fill(store, FillState::Done, &message),
-        Err(error) => db.set_fill(store, FillState::Failed, &error.to_string()),
-    };
-    for &store in &old {
-        if plan.orders.iter().all(|order| order.store != store) {
-            let result = open(store).and_then(|mut cart| fill::fill(db, store, cart.as_mut(), &[]));
-            save(
-                store,
-                result.map_err(|error| {
-                    Error::data(format!(
-                        "{error}. The cart still has products of your last plan. Take them out on the website"
-                    ))
-                }),
-            )?;
-        }
-    }
-    let list = db.lines()?;
-    for order in &plan.orders {
-        db.set_fill(order.store, FillState::Filling, "")?;
-        let result = open(order.store).and_then(|mut cart| {
-            let items = fill::items(order, &list)?;
-            fill_cart(tool, order, &items, cart.as_mut())
-        });
-        save(order.store, result)?;
-    }
-    Ok(())
-}
-
-fn fill_cart(tool: &Tool, order: &Order, items: &[Item], cart: &mut dyn Cart) -> Result<String> {
-    let mut message = fill::fill(&tool.db, order.store, cart, items)?;
-    match (cart.fee(items), order.delivery) {
-        (Ok(Some(now)), Some(planned)) if now != planned => {
-            message += &format!(" Delivery costs {now} for this cart, not {planned}.");
-        }
-        (Ok(Some(_)), _) => {}
-        _ => message += " Check the delivery fee before you pay.",
-    }
-    message += &cart.advice();
-    Ok(message)
 }

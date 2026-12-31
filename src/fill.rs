@@ -1,8 +1,9 @@
 //! Fills the carts of an approved plan. It never opens a checkout step.
 
 use crate::{
+    approval::FillState,
     cart::Line,
-    compare::Order,
+    compare::{Order, Plan},
     db::Db,
     error::{Error, Result},
     money::Money,
@@ -97,15 +98,13 @@ fn amount(cart: &HeldItems, sku: &str) -> i64 {
 
 /// Whether everything that the tool put into a cart is gone, although the list still has a line for it. The user paid
 /// or emptied the cart, and only the user knows which. After a payment, another fill would buy these lines again.
-pub fn is_gone(db: &Db, store: StoreId, cart: &mut dyn Cart) -> Result<bool> {
-    let placed = db.placed(store)?;
+fn lost_all(db: &Db, placed: &BTreeMap<String, Placed>, cart: &HeldItems) -> Result<bool> {
     let list = db.lines()?;
     let mut lines = placed.values().flat_map(|product| &product.lines);
-    if !lines.any(|(covered, _)| list.iter().any(|line| line.id == *covered)) {
-        return Ok(false);
-    }
-    let now = cart.read()?;
-    Ok(placed.keys().all(|sku| amount(&now, sku) == 0))
+    Ok(
+        lines.any(|(covered, _)| list.iter().any(|line| line.id == *covered))
+            && placed.keys().all(|sku| amount(cart, sku) == 0),
+    )
 }
 
 /// What a fill does with one product.
@@ -125,6 +124,9 @@ struct Change<'a> {
 pub fn fill(db: &Db, store: StoreId, cart: &mut dyn Cart, items: &[Item]) -> Result<String> {
     let before = cart.read()?;
     let placed = db.placed(store)?;
+    if lost_all(db, &placed, &before)? {
+        return Err(Error::Gone);
+    }
     let mut changes: Vec<Change> = Vec::new();
     let is_wanted = |sku: &String| items.iter().any(|item| item.product.sku == *sku);
     for (sku, old) in placed.iter().filter(|(sku, _)| !is_wanted(sku)) {
@@ -172,9 +174,15 @@ pub fn fill(db: &Db, store: StoreId, cart: &mut dyn Cart, items: &[Item]) -> Res
         db.place(store, change.sku, &placed)
     };
     for change in &changes {
-        if change.have != change.want {
-            cart.change(change.sku, change.have, change.want)
-                .map_err(|error| Error::data(format!("{}: {error}", change.name)))?;
+        if change.have != change.want
+            && let Err(error) = cart.change(change.sku, change.have, change.want)
+        {
+            // Without an answer, the product can be in the cart or not. The next run finds out.
+            let has_answer = !matches!(error, Error::Network { .. } | Error::Status { .. });
+            if !has_answer && !change.lines.is_empty() {
+                remember(change, change.want)?;
+            }
+            return Err(Error::data(format!("{}: {error}", change.name)));
         }
         remember(change, change.want)?;
     }
@@ -237,6 +245,72 @@ pub fn fill(db: &Db, store: StoreId, cart: &mut dyn Cart, items: &[Item]) -> Res
         ));
     }
     Ok(message.join(" "))
+}
+
+/// Fills every cart of an approved plan once, and takes the last plan out of the others. OPEN gives the cart of a
+/// store. The page and the command read the results from the database.
+pub fn run<'a>(
+    db: &Db,
+    plan: &Plan,
+    open: &dyn Fn(StoreId) -> Result<Box<dyn Cart + 'a>>,
+) -> Result<()> {
+    let save = |store: StoreId, result: Result<String>| match result {
+        Ok(message) => db.set_fill(store, FillState::Done, &message),
+        Err(error @ Error::Gone) => db.set_fill(store, FillState::Gone, &error.to_string()),
+        Err(error) => db.set_fill(store, FillState::Failed, &error.to_string()),
+    };
+    // Looks at every used cart before the first change. Otherwise a new cart could get a product that the user paid
+    // at another store.
+    let used = db.stores_with_placed()?;
+    let mut is_gone = false;
+    for &store in &used {
+        let cart = open(store).and_then(|mut cart| cart.read());
+        // A store that does not answer fails below.
+        if let Ok(cart) = cart
+            && lost_all(db, &db.placed(store)?, &cart)?
+        {
+            save(store, Err(Error::Gone))?;
+            is_gone = true;
+        }
+    }
+    if is_gone {
+        return Ok(());
+    }
+    for store in used {
+        if plan.orders.iter().any(|order| order.store == store) {
+            continue;
+        }
+        let result = open(store).and_then(|mut cart| fill(db, store, cart.as_mut(), &[]));
+        is_gone = matches!(result, Err(Error::Gone));
+        save(store, result.map_err(|error| match error {
+            Error::Gone => error,
+            error => Error::data(format!(
+                "{error}. The cart still has products of your last plan. Take them out on the website"
+            )),
+        }))?;
+        if is_gone {
+            return Ok(());
+        }
+    }
+    // One store that fails does not stop the others.
+    let list = db.lines()?;
+    for order in &plan.orders {
+        db.set_fill(order.store, FillState::Filling, "")?;
+        let result = open(order.store).and_then(|mut cart| {
+            let items = items(order, &list)?;
+            let mut message = fill(db, order.store, cart.as_mut(), &items)?;
+            match (cart.fee(&items), order.delivery) {
+                (Ok(Some(now)), Some(planned)) if now != planned => {
+                    message += &format!(" Delivery costs {now} for this cart, not {planned}.");
+                }
+                (Ok(Some(_)), _) => {}
+                _ => message += " Check the delivery fee before you pay.",
+            }
+            Ok(message + &cart.advice())
+        });
+        save(order.store, result)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -351,14 +425,52 @@ mod tests {
     fn asks_about_a_cart_only_when_a_line_could_be_bought_twice() {
         let (db, mut cart) = (Db::in_memory().unwrap(), store(&[]));
         let line = db.add_line("leite", 1).unwrap();
-        assert!(!is_gone(&db, NICOLINI, &mut cart).unwrap());
-        fill(&db, NICOLINI, &mut cart, &[item(&line.to_string(), 1, 500)]).unwrap();
-        assert!(!is_gone(&db, NICOLINI, &mut cart).unwrap());
+        let order = [item(&line.to_string(), 1, 500)];
+        for _ in 0..2 {
+            fill(&db, NICOLINI, &mut cart, &order).unwrap();
+        }
         cart.cart.clear();
-        assert!(is_gone(&db, NICOLINI, &mut cart).unwrap());
+        for order in [&order[..], &[]] {
+            let result = fill(&db, NICOLINI, &mut cart, order);
+            assert!(matches!(result, Err(Error::Gone)));
+        }
+        assert_eq!(amounts(&cart), []);
         // The list of last week is over, so nothing can be bought twice.
         db.clear_cart().unwrap();
-        assert!(!is_gone(&db, NICOLINI, &mut cart).unwrap());
+        fill(&db, NICOLINI, &mut cart, &order).unwrap();
+    }
+
+    #[test]
+    fn remembers_a_product_when_the_answer_of_the_store_is_lost() {
+        struct Silent(Store, bool);
+        impl Cart for Silent {
+            fn read(&mut self) -> Result<HeldItems> {
+                self.0.read()
+            }
+            fn change(&mut self, sku: &str, have: i64, want: i64) -> Result<()> {
+                if self.1 {
+                    return Err(Error::data("sold out"));
+                }
+                self.0.change(sku, have, want)?;
+                Err(Error::Network {
+                    host: "store.example".into(),
+                    reason: "timeout".into(),
+                })
+            }
+        }
+        let db = Db::in_memory().unwrap();
+        let mut cart = Silent(store(&[]), true);
+        // A clear refusal leaves nothing in the cart.
+        assert!(fill(&db, NICOLINI, &mut cart, &[item("1", 1, 500)]).is_err());
+        assert!(db.placed(NICOLINI).unwrap().is_empty());
+        cart.1 = false;
+        assert!(fill(&db, NICOLINI, &mut cart, &[item("1", 1, 500)]).is_err());
+        assert_eq!(db.placed(NICOLINI).unwrap()["1"].amount, 1000);
+        // Another plan takes it out, although no answer ever came. The second try sees that it is gone.
+        assert!(fill(&db, NICOLINI, &mut cart, &[]).is_err());
+        assert_eq!(amounts(&cart.0), []);
+        fill(&db, NICOLINI, &mut cart, &[]).unwrap();
+        assert!(db.placed(NICOLINI).unwrap().is_empty());
     }
 
     #[test]
