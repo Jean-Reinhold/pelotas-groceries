@@ -37,6 +37,12 @@ function clubText({store, price, club_price, club_limit}, packs) {
   return club_limit != null && packs > club_limit ? `Club price for ${club_limit}, the rest at ${money(price)}` : 'Club price'
 }
 
+// Says that the quantity has a lower price, and from which quantity the next one starts.
+function bulkText({steps = []}, packs) {
+  const now = steps.findLast(step => step.from <= packs), next = steps.find(step => step.from > packs)
+  return [now && `Lower price from ${now.from}`, next && `${money(next.price)} each from ${next.from}`].filter(Boolean).join('. ')
+}
+
 function offer(line, store, plan) {
   const name = el('span', {className: 'store', textContent: data.names[store]})
   const choice = line.choices[store], cost = data.costs[line.id]?.[store]
@@ -57,6 +63,7 @@ function offer(line, store, plan) {
   return el('li', {className: bought ? 'offer bought' : 'offer'}, name, button,
     page ? el('a', {href: page, target: '_blank', rel: 'noreferrer', textContent: readable(product.name)}) : readable(product.name),
     clubText(product, packs) ? el('span', {className: 'club', textContent: clubText(product, packs)}) : null,
+    bulkText(product, packs) ? el('span', {className: 'club', textContent: bulkText(product, packs)}) : null,
     note ? el('span', {className: 'alert', textContent: `Differs: ${note}`}) : null)
 }
 

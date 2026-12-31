@@ -7,7 +7,7 @@ use crate::{
     error::{Error, Result},
     money::Money,
     optimize::{self, Costs, Delivery},
-    product::{Product, StoreId},
+    product::StoreId,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,6 +62,7 @@ pub struct Order {
 pub struct OrderLine {
     pub line: i64,
     pub packs: u32,
+    /// What one pack costs on average. A club price can have a limit, so the packs can differ.
     pub price: Money,
     pub total: Money,
 }
@@ -75,14 +76,6 @@ pub fn active_clubs(db: &Db) -> Result<BTreeSet<StoreId>> {
             .filter(|store| store.club_is_open()),
     );
     Ok(clubs)
-}
-
-/// What this user pays for one unit.
-pub fn price(product: &Product, clubs: &BTreeSet<StoreId>) -> Option<Money> {
-    product
-        .club_price
-        .filter(|_| clubs.contains(&product.store))
-        .or(product.price)
 }
 
 /// What a choice costs in total. None means that the user cannot buy it.
@@ -173,16 +166,14 @@ impl Comparison {
                     .map(|order| {
                         let store = stores[order.store];
                         let order_line = |&i: &usize| {
-                            let choice = &lines[i].choices[&store];
-                            let one = choice
-                                .product
-                                .as_ref()
-                                .and_then(|p| Some(p.cost(price(p, &clubs)?, 1)));
+                            let packs = lines[i].choices[&store].packs;
+                            let total = costs[i][order.store].unwrap_or_default();
+                            let half = i64::from(packs) / 2;
                             OrderLine {
                                 line: lines[i].id,
-                                packs: choice.packs,
-                                price: one.unwrap_or_default(),
-                                total: costs[i][order.store].unwrap_or_default(),
+                                packs,
+                                price: Money((total.0 + half) / i64::from(packs)),
+                                total,
                             }
                         };
                         Order {
@@ -257,6 +248,7 @@ impl Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::product::Product;
 
     fn choice(
         store: StoreId,

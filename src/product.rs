@@ -83,6 +83,14 @@ impl FromStr for StoreId {
     }
 }
 
+/// A lower price for a larger quantity. Every unit then has this price.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    /// The smallest number of units for this price.
+    pub from: u32,
+    pub price: Money,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Product {
     pub store: StoreId,
@@ -109,6 +117,9 @@ pub struct Product {
     /// How many units get the club price. The rest costs the normal price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub club_limit: Option<u32>,
+    /// The lower prices for larger quantities. The smallest quantity comes first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
     /// The store quotes every price per kilogram. One unit in the cart weighs `content`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_weight: bool,
@@ -146,6 +157,7 @@ impl Product {
             list_price: None,
             club_price: None,
             club_limit: None,
+            steps: Vec::new(),
             by_weight: false,
             max_quantity: None,
             url: url.into(),
@@ -168,11 +180,16 @@ impl Product {
     /// What the packs cost in total for a member of the club, or for another customer.
     pub fn total(&self, member: bool, packs: u32) -> Option<Money> {
         let price = self.price?;
-        let Some(club) = self.club_price.filter(|_| member) else {
-            return Some(self.cost(price, packs));
-        };
-        let cheap = self.club_limit.map_or(packs, |limit| limit.min(packs));
-        Some(self.cost(club, cheap) + self.cost(price, packs - cheap))
+        let club = self.club_price.filter(|_| member).map(|club| {
+            let cheap = self.club_limit.map_or(packs, |limit| limit.min(packs));
+            self.cost(club, cheap) + self.cost(price, packs - cheap)
+        });
+        let steps = self.steps.iter().filter(|step| step.from <= packs);
+        let step = steps.map(|step| self.cost(step.price, packs)).min();
+        [Some(self.cost(price, packs)), club, step]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// The price per kilogram, liter or piece.
@@ -255,6 +272,29 @@ mod tests {
         assert_eq!(banana.unit_price(false), Some(Money(898)));
         let milk = Product::new(StoreId::Nicolini, "2", "LEITE 1L", "");
         assert_eq!(milk.cost(Money(489), 6), Money(2934));
+    }
+
+    #[test]
+    fn a_larger_quantity_gives_every_unit_the_lower_price() {
+        let candy = Product {
+            price: Some(Money(995)),
+            steps: [(2, 799), (4, 699)]
+                .map(|(from, cents)| Step {
+                    from,
+                    price: Money(cents),
+                })
+                .to_vec(),
+            ..Product::new(StoreId::StokCenter, "1", "BALA 80G", "")
+        };
+        let total = |packs| candy.total(false, packs).unwrap().0;
+        assert_eq!([1, 2, 3, 4].map(total), [995, 1598, 2397, 2796]);
+        // The club price wins when it is lower.
+        let club = Product {
+            club_price: Some(Money(500)),
+            ..candy.clone()
+        };
+        assert_eq!(club.total(true, 4), Some(Money(2000)));
+        assert_eq!(club.total(false, 4), Some(Money(2796)));
     }
 
     #[test]

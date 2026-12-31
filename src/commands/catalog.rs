@@ -151,6 +151,7 @@ pub fn find(
                 "STORE:SKU",
                 "PRICE",
                 "CLUB",
+                "BULK",
                 "SIZE",
                 "COMPARE",
                 "MATCH",
@@ -177,6 +178,13 @@ pub fn find(
                 format!("{}:{}", p.store.slug(), p.sku),
                 money(p.price.map(|price| p.cost(price, 1))),
                 money(p.club_price.map(|price| p.cost(price, 1))),
+                if p.steps.is_empty() {
+                    "-".into()
+                } else {
+                    let steps = p.steps.iter();
+                    let texts = steps.map(|step| format!("{}+ {}", step.from, step.price));
+                    texts.collect::<Vec<_>>().join(", ")
+                },
                 p.content.map_or("-".into(), |c| c.to_string()),
                 compare,
                 kind.into(),

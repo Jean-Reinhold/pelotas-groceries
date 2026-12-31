@@ -257,6 +257,7 @@ impl Db {
             if product.store.is_live() && product.read_at < oldest {
                 (product.price, product.list_price, product.club_price) = (None, None, None);
                 product.club_limit = None;
+                product.steps.clear();
             }
             // A newer version can read more sizes. These two stores also give the size apart from the name.
             let has_size = matches!(product.store, StoreId::Treichel | StoreId::StokCenter);

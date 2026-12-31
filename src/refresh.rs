@@ -39,6 +39,7 @@ pub fn not_sold(known: &Product) -> Product {
         list_price: None,
         club_price: None,
         club_limit: None,
+        steps: Vec::new(),
         ..known.clone()
     }
 }
