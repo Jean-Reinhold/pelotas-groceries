@@ -12,7 +12,8 @@ const el = (tag, props = {}, ...children) => {
   return node
 }
 
-let data, chosen, shown, busy = false
+// CHOSEN is the plan that the user clicked. Without one, the cheapest counts.
+let data, chosen, shown, busy = false, wasApproved = false, hasEnded = false
 
 const key = plan => plan.orders.map(order => order.store).join('+')
 const storesOf = plan => list(plan.orders.map(order => data.names[order.store]))
@@ -23,7 +24,7 @@ const title = line => together(line.label || line.name)
 const readable = name => together(/[a-zà-ú]/.test(name.replace(/\d+[a-z]+/g, '')) ? name
   : name.toLowerCase().replace(/(^|[\s/.(+-])([a-zà-ú])/g, (all, before, letter) => before + letter.toUpperCase()).replace(/\b(De|Da|Do|E|Em|Com|Para|Ao|C)\b(?=[\s/])/g, word => word.toLowerCase()))
 const without = plan => list(plan.missing.map(id => title(data.lines.find(line => line.id === id))))
-const current = () => data.plans.find(plan => key(plan) === chosen) ?? data.plans[0]
+const current = () => data.plans.find(plan => key(plan) === (data.approved?.join('+') ?? chosen)) ?? data.plans[0]
 
 // Arrival times are in the time of Pelotas, such as "2026-12-31T12:00", so texts compare like times.
 const arrival = store => data.arrivals[store] ?? null
@@ -209,8 +210,9 @@ function bill(plan) {
   $('approve').textContent = `Ready, fill ${plan.orders.length === 1 ? 'my cart' : `my ${plan.orders.length} carts`}`
   $('back').hidden = !data.approved || states.includes('filling')
   $('approve').disabled = $('back').disabled = busy
-  $('note').className = ''
-  $('note').textContent = data.approved && states.every(state => state === 'done') ? 'Open each cart, check it and pay there. Then say here that you paid. Nothing is ordered until you pay.'
+  $('note').className = hasEnded ? 'alert' : ''
+  $('note').textContent = hasEnded ? 'The order changed after you approved it, so no cart fills now. Look at it again.'
+    : data.approved && states.every(state => state === 'done') ? 'Open each cart, check it and pay there. Then say here that you paid. Nothing is ordered until you pay.'
     : data.approved && states.includes('gone') ? 'Answer first, so that you do not buy anything twice. No cart changed.'
     : data.approved && states.includes('failed') && !states.includes('filling') ? 'A cart is not ready. Go back, and click the button again.'
     : data.approved ? 'The carts fill now. This takes a few seconds.'
@@ -219,7 +221,9 @@ function bill(plan) {
 }
 
 function render() {
-  if (data.approved) chosen = data.approved.join('+')
+  // An approval that ends without a click here ended because a price or the list changed.
+  hasEnded = !data.approved && (hasEnded || wasApproved && !busy)
+  wasApproved = !!data.approved
   const plan = current(), focused = document.activeElement?.id
   items(plan)
   options(plan)
