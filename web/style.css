@@ -90,6 +90,8 @@ summary { padding: 10px 0; cursor: pointer; }
 #bill dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 #bill .sum { font-size: 22px; font-weight: 700; }
 #bill .state { grid-column: 1 / -1; }
+#bill .state button { margin: 8px 8px 0 0; padding: 5px 12px; border: 1px solid #888; border-radius: 3px; background: #fff; cursor: pointer; }
+#bill .state button:hover { background: #f2f2f2; }
 #pay > button { width: 100%; min-height: 50px; padding: 10px 16px; border: 1px solid var(--text); border-radius: 3px; background: var(--text); color: #fff; font-weight: 700; cursor: pointer; }
 #pay > button:hover { background: #000; }
 #pay > button:disabled { opacity: .5; cursor: default; }

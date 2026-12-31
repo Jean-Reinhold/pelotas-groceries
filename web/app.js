@@ -176,25 +176,42 @@ function bill(plan) {
   $('pay').hidden = !plan
   if (!plan) return
   const row = (name, value, className = '') => [el('dt', {className, textContent: name}), el('dd', {className, textContent: value})]
+  const button = (word, store, text, action) => {
+    const node = el('button', {type: 'button', id: `${word}-${store}`, textContent: text, disabled: busy})
+    node.onclick = action
+    return node
+  }
+  const paid = store => button('paid', store, 'I paid this order', () => {
+    if (confirm(`Did you pay at ${data.names[store]}? Its items leave your list.`)) send('/paid', {store})
+  })
   const state = store => {
     const fill = data.fills[store]
     if (!data.approved) return null
     if (fill?.state === 'done') return el('dt', {className: 'state'}, `Cart ready. ${fill.message} `,
-      el('a', {href: `/cart/${store}`, target: '_blank', rel: 'noreferrer', textContent: 'Open the cart'}))
+      el('a', {href: `/cart/${store}`, target: '_blank', rel: 'noreferrer', textContent: 'Open the cart'}), el('div', {}, paid(store)))
     if (fill?.state === 'failed') return el('dt', {className: 'state alert', textContent: fill.message})
+    if (fill?.state === 'gone') return el('dt', {className: 'state'}, el('span', {className: 'alert', textContent: fill.message}),
+      el('div', {}, paid(store), button('not-paid', store, 'I did not pay', () => send('/not-paid', {store}))))
     return el('dt', {className: 'state muted', textContent: fill ? 'Filling the cart' : 'Waiting for the other cart'})
   }
+  // The carts of the last plan, at stores where this plan buys nothing.
+  const others = Object.keys(data.names).filter(store => !plan.orders.some(order => order.store === store))
+  const old = others.filter(store => data.approved ? data.fills[store] : data.placed.includes(store))
+  const oldState = store => !data.approved ? el('dt', {className: 'state muted', textContent: 'Has the products of your last plan. They leave this cart when you fill the new one.'})
+    : data.fills[store].state === 'done' ? el('dt', {className: 'state', textContent: data.fills[store].message}) : state(store)
   $('bill').replaceChildren(
     ...plan.orders.map(order => el('dl', {className: data.approved ? '' : 'detail'}, el('dt', {className: 'name', textContent: data.names[order.store]}),
       ...row(count(order.lines.length, 'item'), money(order.items)), ...row(data.deliveries[order.store]?.assumed ? 'Delivery, assumed' : 'Delivery', order.delivery ? money(order.delivery) : 'Free'), ...row('Arrives by', arrival(order.store) ? dayTime(arrival(order.store)) : 'Unknown'), state(order.store))),
+    ...old.map(store => el('dl', {}, el('dt', {className: 'name', textContent: data.names[store]}), oldState(store))),
     el('dl', {}, ...row('Total', money(plan.total), 'sum')))
-  const states = plan.orders.map(order => data.fills[order.store]?.state)
+  const states = [...plan.orders.map(order => data.fills[order.store]?.state), ...old.map(store => data.fills[store]?.state)]
   $('approve').hidden = !!data.approved
   $('approve').textContent = `Ready, fill ${plan.orders.length === 1 ? 'my cart' : `my ${plan.orders.length} carts`}`
   $('back').hidden = !data.approved || states.includes('filling')
   $('approve').disabled = $('back').disabled = busy
   $('note').className = ''
-  $('note').textContent = data.approved && states.every(state => state === 'done') ? 'Open each cart, check it and pay there. Nothing is ordered until you pay.'
+  $('note').textContent = data.approved && states.every(state => state === 'done') ? 'Open each cart, check it and pay there. Then say here that you paid. Nothing is ordered until you pay.'
+    : data.approved && states.includes('gone') ? 'Answer first, so that you do not buy anything twice. No cart changed.'
     : data.approved && states.includes('failed') && !states.includes('filling') ? 'A cart is not ready. Go back, and click the button again.'
     : data.approved ? 'The carts fill now. This takes a few seconds.'
     : [plan.missing.length ? `You still need ${without(plan)}.` : '',
