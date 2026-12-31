@@ -1,11 +1,10 @@
 //! Fills the carts of the approved plan.
 
-use super::{client, data_folder, sessions};
+use super::Tool;
 use groceries::{
     approval::FillState,
     carts::{GuanabaraCart, NicoliniCart, PeruzzoCart, StokCart, TreichelCart},
     compare::Order,
-    db::Db,
     error::{Error, Result},
     fill::{self, Cart, Item},
     product::StoreId,
@@ -16,7 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn fill_carts(db: &Db, wait: u64) -> Result<()> {
+pub fn fill_carts(tool: &Tool, wait: u64) -> Result<()> {
+    let db = &tool.db;
     let deadline = Instant::now() + Duration::from_secs(wait * 60);
     while db.approved()?.is_none() {
         if Instant::now() >= deadline {
@@ -28,7 +28,7 @@ pub fn fill_carts(db: &Db, wait: u64) -> Result<()> {
     }
     // Two runs at once could change each other's products without a message. spec/Cart.tla shows how.
     // The page starts a run too, so this one waits for it. A second run finds the products and changes nothing.
-    let lock = File::create(data_folder()?.join("fill.lock"))?;
+    let lock = File::create(tool.folder.join("fill.lock"))?;
     lock.lock()?;
     let plan = db
         .approved()?
@@ -47,7 +47,7 @@ pub fn fill_carts(db: &Db, wait: u64) -> Result<()> {
     // One store that fails does not stop the others.
     for order in &plan.orders {
         db.set_fill(order.store, FillState::Filling, "")?;
-        let result = fill::items(order, product).and_then(|items| fill_cart(db, order, &items));
+        let result = fill::items(order, product).and_then(|items| fill_cart(tool, order, &items));
         match result {
             Ok(message) => {
                 println!("{}: {message}", order.store);
@@ -72,8 +72,8 @@ pub fn fill_carts(db: &Db, wait: u64) -> Result<()> {
     Ok(())
 }
 
-fn fill_cart(db: &Db, order: &Order, items: &[Item]) -> Result<String> {
-    let (http, sessions) = (&client(), &sessions()?);
+fn fill_cart(tool: &Tool, order: &Order, items: &[Item]) -> Result<String> {
+    let (db, http, sessions) = (&tool.db, &tool.client(), &tool.sessions);
     let mut cart: Box<dyn Cart + '_> = match order.store {
         StoreId::Treichel => Box::new(TreichelCart::open(http, sessions, db.cep()?)?),
         StoreId::Nicolini => Box::new(NicoliniCart::open(http, sessions, db.neighbourhood()?)?),

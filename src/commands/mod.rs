@@ -8,26 +8,41 @@ pub mod list;
 pub mod page;
 
 use groceries::{
+    db::Db,
     error::{Error, Result},
     http::Client,
     session::Sessions,
 };
-use std::{env, path::PathBuf, time::Duration};
+use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
-pub fn client() -> Client {
-    Client::new(Duration::from_millis(750))
+/// What the commands work with.
+pub struct Tool {
+    /// The folder for the database, the sign-ins and the Chrome profile. The list lives here, so it is not the cache folder.
+    pub folder: PathBuf,
+    pub db: Db,
+    /// The sign-ins of the stores.
+    pub sessions: Sessions,
 }
 
-/// The folder for the database and the Chrome profile. Carts live here, so it is not the cache folder.
-pub fn data_folder() -> Result<PathBuf> {
-    env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(".local/share")))
-        .map(|data| data.join("groceries"))
-        .ok_or_else(|| Error::input("cannot find your home folder. Set XDG_DATA_HOME"))
-}
+impl Tool {
+    pub fn open() -> Result<Tool> {
+        let folder = env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::home_dir().map(|home| home.join(".local/share")))
+            .map(|data| data.join("groceries"))
+            .ok_or_else(|| Error::input("cannot find your home folder. Set XDG_DATA_HOME"))?;
+        fs::create_dir_all(&folder)?;
+        // The folder has the postal code and the sign-in of the user, so nobody else may read it.
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
+        Ok(Tool {
+            db: Db::open(&folder.join("groceries.db"))?,
+            sessions: Sessions::new(folder.join("sessions.json")),
+            folder,
+        })
+    }
 
-/// The sign-ins of the stores.
-pub fn sessions() -> Result<Sessions> {
-    Ok(Sessions::new(data_folder()?.join("sessions.json")))
+    /// A client for one store. Each client waits between its own requests only, so that stores can work side by side.
+    pub fn client(&self) -> Client {
+        Client::new(Duration::from_millis(750))
+    }
 }

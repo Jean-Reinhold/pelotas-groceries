@@ -1,6 +1,6 @@
 //! Downloads the catalogues, searches them, and reads the prices of the chosen products again.
 
-use super::{client, sessions};
+use super::Tool;
 use groceries::{
     candidates::{self, Match},
     carts,
@@ -22,8 +22,8 @@ use std::{collections::BTreeMap, thread, time::Duration};
 /// `sync` without a store downloads only catalogues that are older than this. Carts use prices that the tool reads again.
 const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
 
-fn source(store: StoreId) -> Result<Box<dyn CatalogSource>> {
-    let http = client();
+fn source(tool: &Tool, store: StoreId) -> Result<Box<dyn CatalogSource>> {
+    let http = tool.client();
     Ok(match store {
         StoreId::Treichel => Box::new(Treichel { http }),
         StoreId::GuanabaraDomPedro | StoreId::GuanabaraDAlmeida => Box::new(Guanabara {
@@ -34,12 +34,13 @@ fn source(store: StoreId) -> Result<Box<dyn CatalogSource>> {
         StoreId::Peruzzo => Box::new(Peruzzo { http }),
         StoreId::StokCenter => Box::new(Stok {
             http,
-            cookies: sessions()?.get(carts::STOK)?,
+            cookies: tool.sessions.get(carts::STOK)?,
         }),
     })
 }
 
-pub fn sync(db: &Db, stores: Vec<StoreId>) -> Result<()> {
+pub fn sync(tool: &Tool, stores: Vec<StoreId>) -> Result<()> {
+    let db = &tool.db;
     let stores = if stores.is_empty() {
         let mut old = Vec::new();
         for store in StoreId::ALL {
@@ -53,7 +54,7 @@ pub fn sync(db: &Db, stores: Vec<StoreId>) -> Result<()> {
     };
     let sources: Vec<_> = stores
         .iter()
-        .map(|store| Ok((*store, source(*store)?)))
+        .map(|store| Ok((*store, source(tool, *store)?)))
         .collect::<Result<_>>()?;
     let failed = thread::scope(|scope| {
         let jobs: Vec<_> = sources
@@ -116,7 +117,8 @@ pub fn stores(db: &Db) -> Result<()> {
 
 /// Reads the prices of the products that could fit, at the stores whose catalogue has none. A store that fails is
 /// left out, and the others go on.
-fn read_live(db: &Db, terms: &[String], limit: usize, stores: &[StoreId]) -> Result<()> {
+fn read_live(tool: &Tool, terms: &[String], limit: usize, stores: &[StoreId]) -> Result<()> {
+    let db = &tool.db;
     let mut catalogs = BTreeMap::new();
     for &store in stores {
         catalogs.insert(store, Catalog::new(db.catalog(store)?));
@@ -137,7 +139,7 @@ fn read_live(db: &Db, terms: &[String], limit: usize, stores: &[StoreId]) -> Res
             .map(|(&branch, known)| {
                 let job = scope.spawn(move || {
                     let skus: Vec<&str> = known.keys().map(String::as_str).collect();
-                    let http = client();
+                    let http = tool.client();
                     let on_sale = Guanabara { http, branch }.prices(&skus)?;
                     let mut now: BTreeMap<&str, Product> = known
                         .iter()
@@ -163,19 +165,20 @@ fn read_live(db: &Db, terms: &[String], limit: usize, stores: &[StoreId]) -> Res
 }
 
 pub fn find(
-    db: &Db,
+    tool: &Tool,
     terms: &[String],
     limit: usize,
     stores: &[StoreId],
     offline: bool,
     json: bool,
 ) -> Result<()> {
+    let db = &tool.db;
     let wanted = |store: &StoreId| stores.is_empty() || stores.contains(store);
     let live: Vec<StoreId> = StoreId::ALL
         .into_iter()
         .filter(|s| s.is_live() && wanted(s) && !offline)
         .collect();
-    read_live(db, terms, limit, &live)?;
+    read_live(tool, terms, limit, &live)?;
     let mut catalogs = BTreeMap::new();
     for store in StoreId::ALL.into_iter().filter(wanted) {
         catalogs.insert(store, Catalog::new(db.catalog(store)?));
@@ -234,7 +237,8 @@ pub fn find(
     Ok(())
 }
 
-pub fn refresh_prices(db: &Db, wanted: &[StoreId]) -> Result<()> {
+pub fn refresh_prices(tool: &Tool, wanted: &[StoreId]) -> Result<()> {
+    let db = &tool.db;
     let mut stores = Vec::new();
     for store in StoreId::ALL {
         if (wanted.is_empty() || wanted.contains(&store)) && !refresh::chosen(db, store)?.is_empty()
@@ -251,8 +255,9 @@ pub fn refresh_prices(db: &Db, wanted: &[StoreId]) -> Result<()> {
         let jobs: Vec<_> = stores
             .into_iter()
             .map(|store| {
-                let job = scope
-                    .spawn(move || refresh::refresh(db, store, single_source(store)?.as_mut()));
+                let job = scope.spawn(move || {
+                    refresh::refresh(db, store, single_source(tool, store)?.as_mut())
+                });
                 (store, job)
             })
             .collect();
@@ -290,15 +295,15 @@ pub fn refresh_prices(db: &Db, wanted: &[StoreId]) -> Result<()> {
     }
 }
 
-fn single_source(store: StoreId) -> Result<Box<dyn SingleSource>> {
-    let http = client();
+fn single_source(tool: &Tool, store: StoreId) -> Result<Box<dyn SingleSource>> {
+    let http = tool.client();
     Ok(match store {
         StoreId::Treichel => Box::new(Treichel { http }),
         StoreId::Nicolini => Box::new(Nicolini { http }),
         StoreId::Peruzzo => Box::new(Peruzzo { http }),
         StoreId::StokCenter => Box::new(Stok {
             http,
-            cookies: sessions()?.get(carts::STOK)?,
+            cookies: tool.sessions.get(carts::STOK)?,
         }),
         branch => Box::new(Guanabara { http, branch }),
     })

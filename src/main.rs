@@ -4,23 +4,22 @@ mod commands;
 
 use clap::{Parser, Subcommand};
 use commands::{
+    Tool,
     account::{address, login, run_setup, show_deliveries},
     catalog::{find, refresh_prices, stores, sync},
     compare::compare,
-    data_folder,
     fill::fill_carts,
     list::{choose, show_cart, split_quantity},
     page::{close_site, open_site, serve},
 };
 use groceries::{
-    db::Db,
     delivery,
     error::{Error, Result},
     money::Money,
     optimize::Delivery,
     product::StoreId,
 };
-use std::{fs, os::unix::fs::PermissionsExt, process::ExitCode};
+use std::process::ExitCode;
 
 /// Compares grocery carts across the online supermarkets of Pelotas, Brazil.
 /// This tool cannot place an order. Check out on the website of the store.
@@ -155,21 +154,18 @@ fn parse_money(text: &str) -> std::result::Result<Money, String> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let folder = data_folder()?;
-    fs::create_dir_all(&folder)?;
-    // The folder has the postal code and the sign-in of the user, so nobody else may read it.
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
-    let db = Db::open(&folder.join("groceries.db"))?;
+    let tool = Tool::open()?;
+    let db = &tool.db;
     match cli.command {
-        Command::Sync { stores } => sync(&db, stores),
-        Command::Stores => stores(&db),
+        Command::Sync { stores } => sync(&tool, stores),
+        Command::Stores => stores(db),
         Command::Find {
             terms,
             limit,
             stores,
             offline,
             json,
-        } => find(&db, &terms, limit, &stores, offline, json),
+        } => find(&tool, &terms, limit, &stores, offline, json),
         Command::Add { lines } => {
             for line in lines {
                 let (line, label) = line
@@ -181,9 +177,9 @@ fn run(cli: Cli) -> Result<()> {
                     db.set_label(id, label)?;
                 }
             }
-            show_cart(&db, false)
+            show_cart(db, false)
         }
-        Command::Cart { json } => show_cart(&db, json),
+        Command::Cart { json } => show_cart(db, json),
         Command::Set { lines } => {
             for line in lines {
                 let (id, quantity) = split_quantity(&line)?;
@@ -193,21 +189,21 @@ fn run(cli: Cli) -> Result<()> {
                     quantity,
                 )?;
             }
-            show_cart(&db, false)
+            show_cart(db, false)
         }
         Command::Remove { lines } => {
             lines
                 .into_iter()
                 .try_for_each(|line| db.remove_line(line))?;
-            show_cart(&db, false)
+            show_cart(db, false)
         }
         Command::Clear => db.clear_cart(),
         Command::Choose {
             line,
             choices,
             accept,
-        } => choose(&db, line, &choices, accept.as_deref()),
-        Command::Address { cep, neighbourhood } => address(&db, cep, neighbourhood),
+        } => choose(db, line, &choices, accept.as_deref()),
+        Command::Address { cep, neighbourhood } => address(&tool, cep, neighbourhood),
         Command::Delivery {
             store,
             fee,
@@ -228,15 +224,15 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(arrives) = arrives {
                 db.set_arrival(store, &arrives)?;
             }
-            show_deliveries(&db)
+            show_deliveries(db)
         }
         Command::Club { stores } => db.set_clubs(&stores.into_iter().collect()),
-        Command::Compare { all, json } => compare(&db, all, json),
-        Command::Open => open_site(),
+        Command::Compare { all, json } => compare(db, all, json),
+        Command::Open => open_site(&tool),
         Command::Close => {
             println!(
                 "{}",
-                if close_site()? {
+                if close_site(&tool)? {
                     "Closed the site."
                 } else {
                     "The site is not open."
@@ -244,11 +240,11 @@ fn run(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
-        Command::Serve => serve(&db),
-        Command::Setup { check } => run_setup(&db, check),
-        Command::Refresh { stores } => refresh_prices(&db, &stores),
-        Command::Login { store, wait } => login(&db, store, wait),
-        Command::Fill { wait } => fill_carts(&db, wait),
+        Command::Serve => serve(&tool),
+        Command::Setup { check } => run_setup(&tool, check),
+        Command::Refresh { stores } => refresh_prices(&tool, &stores),
+        Command::Login { store, wait } => login(&tool, store, wait),
+        Command::Fill { wait } => fill_carts(&tool, wait),
     }
 }
 

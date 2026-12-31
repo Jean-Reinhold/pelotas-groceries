@@ -1,9 +1,8 @@
 //! Starts and closes the comparison page.
 
-use super::{data_folder, sessions};
+use super::Tool;
 use groceries::{
     carts,
-    db::Db,
     error::{Error, Result},
     site::{Actions, Site},
 };
@@ -20,16 +19,16 @@ use std::{
 };
 
 /// The file with the port and the secret of the running site.
-fn site_file() -> Result<PathBuf> {
-    Ok(data_folder()?.join("site"))
+fn site_file(tool: &Tool) -> PathBuf {
+    tool.folder.join("site")
 }
 
-pub fn serve(db: &Db) -> Result<()> {
+pub fn serve(tool: &Tool) -> Result<()> {
     let mut random = [0u8; 16];
     File::open("/dev/urandom")?.read_exact(&mut random)?;
     let secret: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let site = Site::new(secret.clone())?;
-    let path = site_file()?;
+    let path = site_file(tool);
     let _ = fs::remove_file(&path);
     let mut file = File::options()
         .write(true)
@@ -38,12 +37,11 @@ pub fn serve(db: &Db) -> Result<()> {
         .open(&path)?;
     writeln!(file, "{} {secret}", site.port())?;
     drop(file);
-    let sessions = sessions()?;
     let result = site.run(
-        db,
+        &tool.db,
         &Actions {
             approved: &start_fill,
-            link: &|store| carts::link(&sessions, store),
+            link: &|store| carts::link(&tool.sessions, store),
         },
     );
     let _ = fs::remove_file(&path);
@@ -64,23 +62,16 @@ fn start_fill() -> Result<()> {
 }
 
 /// The port and the secret of a site that answers.
-fn running_site() -> Result<Option<(u16, String)>> {
-    let Ok(text) = fs::read_to_string(site_file()?) else {
-        return Ok(None);
-    };
-    let Some((port, secret)) = text.trim().split_once(' ') else {
-        return Ok(None);
-    };
-    let Ok(port) = port.parse() else {
-        return Ok(None);
-    };
-    Ok(TcpStream::connect(("127.0.0.1", port))
-        .is_ok()
-        .then(|| (port, secret.to_string())))
+fn running_site(tool: &Tool) -> Option<(u16, String)> {
+    let text = fs::read_to_string(site_file(tool)).ok()?;
+    let (port, secret) = text.trim().split_once(' ')?;
+    let port = port.parse().ok()?;
+    TcpStream::connect(("127.0.0.1", port)).ok()?;
+    Some((port, secret.to_string()))
 }
 
-pub fn open_site() -> Result<()> {
-    if running_site()?.is_none() {
+pub fn open_site(tool: &Tool) -> Result<()> {
+    if running_site(tool).is_none() {
         process::Command::new(env::current_exe()?)
             .arg("serve")
             .stdin(Stdio::null())
@@ -91,7 +82,7 @@ pub fn open_site() -> Result<()> {
             .spawn()?;
     }
     for _ in 0..50 {
-        if let Some((port, _)) = running_site()? {
+        if let Some((port, _)) = running_site(tool) {
             let url = format!("http://127.0.0.1:{port}/");
             println!("{url}");
             let opened = ["open", "xdg-open"].iter().any(|opener| {
@@ -112,8 +103,8 @@ pub fn open_site() -> Result<()> {
     Err(Error::data("the site did not start"))
 }
 
-pub fn close_site() -> Result<bool> {
-    let Some((port, secret)) = running_site()? else {
+pub fn close_site(tool: &Tool) -> Result<bool> {
+    let Some((port, secret)) = running_site(tool) else {
         return Ok(false);
     };
     let mut stream = TcpStream::connect(("127.0.0.1", port))?;

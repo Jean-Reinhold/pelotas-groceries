@@ -1,6 +1,6 @@
 //! Where the user lives, the sign-ins, and what the stores charge for the delivery.
 
-use super::{catalog::sync, client, data_folder, sessions};
+use super::{Tool, catalog::sync};
 use groceries::{
     browser::Browser,
     carts::{self, GuanabaraCart, PeruzzoCart, StokCart},
@@ -19,10 +19,10 @@ use std::{
 };
 
 /// Opens a tab for a sign-in, in the Chrome window of this tool or in the Chrome at GROCERIES_CHROME_URL.
-fn open_browser() -> Result<Browser> {
+fn open_browser(tool: &Tool) -> Result<Browser> {
     match other_chrome() {
         Some(address) => Browser::attach(&address),
-        None => Browser::open(&data_folder()?.join("chrome")),
+        None => Browser::open(&tool.folder.join("chrome")),
     }
 }
 
@@ -47,14 +47,15 @@ fn sample(db: &Db, store: StoreId) -> Result<Product> {
     })
 }
 
-pub fn address(db: &Db, cep: Option<String>, neighbourhood: Option<String>) -> Result<()> {
+pub fn address(tool: &Tool, cep: Option<String>, neighbourhood: Option<String>) -> Result<()> {
+    let db = &tool.db;
     if let Some(cep) = cep {
         db.set_cep(&cep)?;
     }
     if let Some(name) = neighbourhood {
         db.set_neighbourhood(&name)?;
     }
-    let http = client();
+    let http = tool.client();
     let mut fees = Vec::new();
     if let Some(cep) = db.cep()? {
         let answer = sample(db, StoreId::Treichel)
@@ -117,10 +118,10 @@ pub fn show_deliveries(db: &Db) -> Result<()> {
     Ok(())
 }
 
-pub fn run_setup(db: &Db, check: bool) -> Result<()> {
-    let (http, sessions) = (client(), sessions()?);
+pub fn run_setup(tool: &Tool, check: bool) -> Result<()> {
+    let (db, http, sessions) = (&tool.db, tool.client(), &tool.sessions);
     let is_signed_in =
-        |account: &setup::Account| carts::is_signed_in(&http, &sessions, account.stores[0]);
+        |account: &setup::Account| carts::is_signed_in(&http, sessions, account.stores[0]);
     if check {
         for account in &setup::ACCOUNTS {
             let state = if is_signed_in(account)? {
@@ -140,7 +141,7 @@ pub fn run_setup(db: &Db, check: bool) -> Result<()> {
     let (mut input, mut output) = (io::stdin().lock(), io::stdout());
     println!(
         "Your answers and your sign-in stay on this computer, in {}.\n",
-        data_folder()?.display()
+        tool.folder.display()
     );
     let known = |value: Option<String>| value.map_or(String::new(), |value| format!(" [{value}]"));
     if let Some(cep) = setup::ask(
@@ -163,27 +164,27 @@ pub fn run_setup(db: &Db, check: bool) -> Result<()> {
             }
             let browser = match &mut browser {
                 Some(browser) => browser,
-                None => browser.insert(open_browser()?),
+                None => browser.insert(open_browser(tool)?),
             };
             account.is_signed_in(browser)?;
             // The cookies of a visitor are useful too: Stok Center shows its prices with them.
-            account.save(browser, &sessions)?;
+            account.save(browser, sessions)?;
             is_signed_in(account)
         })?;
         if signed_in {
             // The rest of the setup works without this fee.
-            if let Err(error) = read_account(db, account.stores) {
+            if let Err(error) = read_account(tool, account.stores) {
                 eprintln!("{}: {error}", account.name);
             }
         }
     }
     drop(browser);
     println!();
-    sync(db, Vec::new())?;
-    address(db, None, None)
+    sync(tool, Vec::new())?;
+    address(tool, None, None)
 }
 
-pub fn login(db: &Db, store: StoreId, wait: u64) -> Result<()> {
+pub fn login(tool: &Tool, store: StoreId, wait: u64) -> Result<()> {
     let account = setup::ACCOUNTS
         .iter()
         .find(|account| account.stores.contains(&store));
@@ -191,10 +192,10 @@ pub fn login(db: &Db, store: StoreId, wait: u64) -> Result<()> {
         println!("{store} needs no account.");
         return Ok(());
     };
-    let (http, sessions) = (client(), sessions()?);
+    let (http, sessions) = (tool.client(), &tool.sessions);
     // Another Chrome can have a newer sign-in, so the user who names one always gets it.
-    if other_chrome().is_some() || !carts::is_signed_in(&http, &sessions, store)? {
-        let mut browser = open_browser()?;
+    if other_chrome().is_some() || !carts::is_signed_in(&http, sessions, store)? {
+        let mut browser = open_browser(tool)?;
         if !account.is_signed_in(&mut browser)? {
             println!(
                 "Sign in to {} or create an account in the Chrome window. This command goes on by itself.",
@@ -207,9 +208,9 @@ pub fn login(db: &Db, store: StoreId, wait: u64) -> Result<()> {
                 )));
             }
         }
-        account.save(&mut browser, &sessions)?;
+        account.save(&mut browser, sessions)?;
         drop(browser);
-        if !carts::is_signed_in(&http, &sessions, store)? {
+        if !carts::is_signed_in(&http, sessions, store)? {
             return Err(Error::data(format!(
                 "{} does not take the sign-in outside Chrome",
                 account.name
@@ -220,19 +221,19 @@ pub fn login(db: &Db, store: StoreId, wait: u64) -> Result<()> {
         "{}: signed in. The next commands need no browser.",
         account.name
     );
-    read_account(db, account.stores)
+    read_account(tool, account.stores)
 }
 
 /// Saves what only the account of the user shows: the fee for its address, and the club prices.
-fn read_account(db: &Db, stores: &[StoreId]) -> Result<()> {
-    let (http, sessions) = (client(), sessions()?);
+fn read_account(tool: &Tool, stores: &[StoreId]) -> Result<()> {
+    let (db, http, sessions) = (&tool.db, tool.client(), &tool.sessions);
     for &store in stores {
         let (delivery, arrives) = match store {
-            StoreId::Peruzzo => (PeruzzoCart::open(&http, &sessions)?.delivery(None)?, None),
-            StoreId::StokCenter => StokCart::open(&http, &sessions)?.delivery(1)?,
+            StoreId::Peruzzo => (PeruzzoCart::open(&http, sessions)?.delivery(None)?, None),
+            StoreId::StokCenter => StokCart::open(&http, sessions)?.delivery(1)?,
             // Their fees depend on the area in the settings, and not on an account.
             StoreId::Treichel | StoreId::Nicolini => continue,
-            branch => GuanabaraCart::open(&http, &sessions, branch)?.delivery()?,
+            branch => GuanabaraCart::open(&http, sessions, branch)?.delivery()?,
         };
         db.set_delivery(store, &delivery)?;
         // An old time is worse than none, so this also clears it.
