@@ -1,6 +1,7 @@
 //! The list of the user, and the product that the agent chose for each line.
 
 use groceries::{
+    cart::Line,
     db::Db,
     error::{Error, Result},
     product::StoreId,
@@ -36,14 +37,19 @@ pub fn show_cart(db: &Db, json: bool) -> Result<()> {
     }
     if lines.is_empty() {
         println!("The cart is empty.");
-        return Ok(());
+    } else {
+        print_lines(&lines);
     }
+    Ok(())
+}
+
+fn print_lines(lines: &[Line]) {
     let mut rows = vec![
         ["LINE", "QTY", "NAME", "STORE", "PACKS", "PRICE", "PRODUCT"]
             .map(String::from)
             .to_vec(),
     ];
-    for line in &lines {
+    for line in lines {
         rows.push(vec![
             line.id.to_string(),
             line.quantity.to_string(),
@@ -73,9 +79,9 @@ pub fn show_cart(db: &Db, json: bool) -> Result<()> {
         }
     }
     print!("{}", table(&rows));
-    Ok(())
 }
 
+/// Records the products of a line, and prints only this line. A long list would fill the context of the agent.
 pub fn choose(db: &Db, id: i64, choices: &[String], accept: Option<&str>) -> Result<()> {
     let line = db.lines()?.into_iter().find(|line| line.id == id);
     let line = line.ok_or_else(|| Error::input(format!("the cart has no line {id}")))?;
@@ -131,5 +137,8 @@ pub fn choose(db: &Db, id: i64, choices: &[String], accept: Option<&str>) -> Res
         let note = accept.filter(|_| refused.iter().any(|(differs, _)| *differs == store));
         db.choose(id, store, product.as_ref(), packs, note)?;
     }
-    show_cart(db, false)
+    let mut lines = db.lines()?;
+    lines.retain(|line| line.id == id);
+    print_lines(&lines);
+    Ok(())
 }
