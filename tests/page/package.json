@@ -1,0 +1,14 @@
+{
+  "name": "groceries-page-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "pretest": "cargo build --locked --bins --examples",
+    "test": "playwright test",
+    "preagent": "npm run pretest",
+    "agent": "LIVE_AGENT=1 playwright test workflow"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

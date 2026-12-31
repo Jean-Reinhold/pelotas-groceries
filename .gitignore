@@ -6,6 +6,10 @@
 # Rust build output
 /target/
 
+# The browser tests, and what they film
+/tests/page/node_modules/
+/tests/page/results/
+
 # Local data, in case somebody points XDG_DATA_HOME at this folder
 /groceries/
 *.db
