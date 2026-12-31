@@ -6,6 +6,7 @@ EXTENDS Store, FiniteSets
 
 CONSTANTS
   Products, Runs, MaxQty,
+  MinQty,    \* 0 for a product that leaves the cart, because the new plan does not have it. 1 for the others
   WebMoves,  \* website changes that fit between the read and the end of one run
   UseLock    \* a second run waits until the first one ends
 
@@ -27,7 +28,7 @@ vars == <<cart, op, pc, seen, result, lock, moves, webUsed, harm>>
 Line == [sku : Products, qty : 1..MaxQty]
 Carts == {c \in UNION {[1..n -> Line] : n \in 0..Cardinality(Products)} :
             \A i, j \in DOMAIN c : i # j => c[i].sku # c[j].sku}
-Ops == [sku : Products, n : 1..MaxQty]
+Ops == [sku : Products, n : MinQty..MaxQty]
 
 Init ==
   /\ cart \in Carts
