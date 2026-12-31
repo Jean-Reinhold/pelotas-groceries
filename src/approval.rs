@@ -66,7 +66,8 @@ impl Db {
         Ok(())
     }
 
-    /// The approved plan, when the cart still gives exactly the same orders.
+    /// The approved plan. When the list no longer gives exactly the same orders, the approval ends for good, so that
+    /// an old click never fills a cart.
     pub fn approved(&self) -> Result<Option<Plan>> {
         let orders: Option<String> = self
             .lock()
@@ -75,20 +76,23 @@ impl Db {
         let Some(orders) = orders else {
             return Ok(None);
         };
-        let comparison = match Comparison::load(self) {
-            Ok(comparison) => comparison,
-            Err(Error::Input(_)) => return Ok(None),
+        let plans = match Comparison::load(self) {
+            Ok(comparison) => comparison.plans,
+            // The list is empty.
+            Err(Error::Input(_)) => Vec::new(),
             Err(error) => return Err(error),
         };
-        for plan in comparison.plans {
+        for plan in plans {
             if to_json(&plan.orders)? == orders {
                 return Ok(Some(plan));
             }
         }
+        self.revoke()?;
         Ok(None)
     }
 
-    /// Whether the user approved a plan with an order that no run has finished.
+    /// Whether the user approved a plan with an order that no run has finished. A run also stops before the first order,
+    /// when a cart of the last plan needs an answer of the user.
     pub fn waits_for_fill(&self) -> Result<bool> {
         let fills = self.fills()?;
         let is_over = |store| {
@@ -186,8 +190,10 @@ mod tests {
         db.approve(&[StoreId::Nicolini], 3999).unwrap();
         db.set_quantity(line, 7).unwrap();
         assert_eq!(db.approved().unwrap(), None);
+        // Also when the order changes back, because the user has to see it first.
         db.set_quantity(line, 6).unwrap();
-        assert!(db.approved().unwrap().is_some());
+        assert_eq!(db.approved().unwrap(), None);
+        db.approve(&[StoreId::Nicolini], 3999).unwrap();
         db.set_delivery(
             StoreId::Nicolini,
             &Delivery {
