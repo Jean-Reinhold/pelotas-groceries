@@ -48,6 +48,8 @@ pub fn show_cart(db: &Db, json: bool) -> Result<()> {
             line.id.to_string(),
             line.quantity.to_string(),
             line.name.clone(),
+            line.pick
+                .map_or(String::new(), |store| format!("only {}", store.slug())),
         ]);
         for (store, choice) in &line.choices {
             let price = choice

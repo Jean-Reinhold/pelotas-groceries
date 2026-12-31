@@ -86,6 +86,12 @@ enum Command {
         #[arg(long, value_name = "REASON")]
         accept: Option<String>,
     },
+    /// Buy a line at one store, whatever it costs. With "any", the comparison decides again
+    Pick {
+        line: i64,
+        #[arg(value_name = "STORE | any")]
+        store: String,
+    },
     /// Set the delivery address area and read the fees of the stores
     Address {
         /// The postal code, for example 96010-300
@@ -204,6 +210,14 @@ fn run(cli: Cli) -> Result<()> {
             choices,
             accept,
         } => choose(db, line, &choices, accept.as_deref()),
+        Command::Pick { line, store } => {
+            let store = match store.as_str() {
+                "any" => None,
+                name => Some(name.parse().map_err(Error::Input)?),
+            };
+            db.pick(line, store)?;
+            show_cart(db, false)
+        }
         Command::Address { cep, neighbourhood } => address(&tool, cep, neighbourhood),
         Command::Delivery {
             store,
