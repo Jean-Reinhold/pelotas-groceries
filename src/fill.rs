@@ -119,6 +119,13 @@ struct Change<'a> {
     lines: &'a [(i64, u32)],
 }
 
+impl Change<'_> {
+    /// The last plan had this product, and the new one does not.
+    fn leaves(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
 /// Puts the items into the cart and checks the result. Takes out what an earlier plan put there, and leaves every other
 /// product as it is. Returns a message for the user. An error means that the cart is not as the user approved it.
 pub fn fill(db: &Db, store: StoreId, cart: &mut dyn Cart, items: &[Item]) -> Result<String> {
@@ -160,11 +167,7 @@ pub fn fill(db: &Db, store: StoreId, cart: &mut dyn Cart, items: &[Item]) -> Res
             lines: &item.lines,
         }
     }));
-    // The memory follows every single change, so that it is right also after an error in the middle.
     let remember = |change: &Change, amount: i64| {
-        if amount == 0 || change.lines.is_empty() {
-            return db.forget_placed(store, change.sku);
-        }
         let placed = Placed {
             name: change.name.to_string(),
             before: change.before,
@@ -173,26 +176,35 @@ pub fn fill(db: &Db, store: StoreId, cart: &mut dyn Cart, items: &[Item]) -> Res
         };
         db.place(store, change.sku, &placed)
     };
+    // The memory follows every single change, so that it is right also after an error in the middle. It never forgets
+    // a product that could be in the cart.
     for change in &changes {
         if change.have != change.want
             && let Err(error) = cart.change(change.sku, change.have, change.want)
         {
-            // Without an answer, the product can be in the cart or not. The next run finds out.
+            // Without an answer, nobody knows whether the store made the change.
             let has_answer = !matches!(error, Error::Network { .. } | Error::Status { .. });
-            if !has_answer && !change.lines.is_empty() {
+            if !has_answer && !change.leaves() {
                 remember(change, change.want)?;
             }
             return Err(Error::data(format!("{}: {error}", change.name)));
         }
-        remember(change, change.want)?;
+        if !change.leaves() {
+            remember(change, change.want)?;
+        }
     }
     let after = cart.read()?;
     let mut wrong = Vec::new();
     for change in &changes {
         let now = amount(&after, change.sku);
         if now != change.want {
-            remember(change, now)?;
+            // At zero, the store refused the product, or the user paid in this second. The next run asks.
+            if now > 0 && !change.leaves() {
+                remember(change, now)?;
+            }
             wrong.push(change.name);
+        } else if change.leaves() {
+            db.forget_placed(store, change.sku)?;
         }
     }
     if !wrong.is_empty() {
@@ -281,14 +293,15 @@ pub fn run<'a>(
             continue;
         }
         let result = open(store).and_then(|mut cart| fill(db, store, cart.as_mut(), &[]));
-        is_gone = matches!(result, Err(Error::Gone));
+        let is_out = result.is_ok();
         save(store, result.map_err(|error| match error {
             Error::Gone => error,
             error => Error::data(format!(
-                "{error}. The cart still has products of your last plan. Take them out on the website"
+                "{error}. This cart still has your last plan, so the new one has to wait. Take its products out on the website, or try again"
             )),
         }))?;
-        if is_gone {
+        // The same item in two carts could be paid twice.
+        if !is_out {
             return Ok(());
         }
     }
@@ -466,11 +479,60 @@ mod tests {
         cart.1 = false;
         assert!(fill(&db, NICOLINI, &mut cart, &[item("1", 1, 500)]).is_err());
         assert_eq!(db.placed(NICOLINI).unwrap()["1"].amount, 1000);
-        // Another plan takes it out, although no answer ever came. The second try sees that it is gone.
+        // Another plan takes it out, although no answer ever comes. The second try sees that it is gone.
         assert!(fill(&db, NICOLINI, &mut cart, &[]).is_err());
         assert_eq!(amounts(&cart.0), []);
         fill(&db, NICOLINI, &mut cart, &[]).unwrap();
         assert!(db.placed(NICOLINI).unwrap().is_empty());
+    }
+
+    #[test]
+    fn looks_at_every_used_cart_before_the_first_change() {
+        use std::{cell::RefCell, rc::Rc};
+        /// The cart of one store that every run opens again.
+        struct Shared(Rc<RefCell<Store>>);
+        impl Cart for Shared {
+            fn read(&mut self) -> Result<HeldItems> {
+                self.0.borrow_mut().read()
+            }
+            fn change(&mut self, sku: &str, have: i64, want: i64) -> Result<()> {
+                self.0.borrow_mut().change(sku, have, want)
+            }
+        }
+        const PERUZZO: StoreId = StoreId::Peruzzo;
+        let db = Db::in_memory().unwrap();
+        let lines = ["1", "2"].map(|sku| {
+            let line = db.add_line("leite", 1).unwrap();
+            for store in [NICOLINI, PERUZZO] {
+                let product = Product {
+                    price: Some(Money(500)),
+                    ..Product::new(store, sku, "LEITE", "")
+                };
+                db.choose(line, store, Some(&product), 1, None).unwrap();
+                db.set_delivery(store, &Default::default()).unwrap();
+            }
+            db.pick(line, Some(NICOLINI)).unwrap();
+            line
+        });
+        let carts = [NICOLINI, PERUZZO].map(|id| (id, Rc::new(RefCell::new(store(&[])))));
+        let carts = BTreeMap::from(carts);
+        let run = |stores: &[StoreId]| {
+            db.approve(stores, 1000).unwrap();
+            let plan = db.approved().unwrap().unwrap();
+            let open = |id| -> Result<Box<dyn Cart>> { Ok(Box::new(Shared(carts[&id].clone()))) };
+            run(&db, &plan, &open).unwrap();
+            let fills = db.fills().unwrap();
+            stores
+                .iter()
+                .map(|id| fills.get(id).map(|fill| fill.state))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(run(&[NICOLINI]), [Some(FillState::Done)]);
+        // The user pays for both, says nothing, and buys the second one at another store.
+        carts[&NICOLINI].borrow_mut().cart.clear();
+        db.pick(lines[1], Some(PERUZZO)).unwrap();
+        assert_eq!(run(&[NICOLINI, PERUZZO]), [Some(FillState::Gone), None]);
+        assert!(carts.values().all(|cart| cart.borrow().cart.is_empty()));
     }
 
     #[test]
