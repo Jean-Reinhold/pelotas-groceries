@@ -240,7 +240,8 @@ async function send(path, body) {
     problem = 'The page has no connection to the agent. Ask it to open the page again.'
   }
   busy = false
-  $('approve').disabled = $('back').disabled = false
+  // The page was drawn while it was busy, and no button may stay disabled.
+  if (data.lines?.length) render()
   if (problem) { $('note').className = 'alert'; $('note').textContent = problem }
 }
 $('approve').onclick = () => { const plan = current(); send('/approve', {stores: plan.orders.map(order => order.store), total: plan.total}) }
