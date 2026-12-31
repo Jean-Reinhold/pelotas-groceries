@@ -116,3 +116,39 @@ jobs:
       - run: spec/check.sh
       - run: spec/chart.sh --check
       - run: cat docs/workflow.md >>"$GITHUB_STEP_SUMMARY"
+
+  page:
+    name: page and film
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked --bins --examples
+      - name: read the cookies of a real Chrome window
+        run: xvfb-run --auto-servernum cargo test --locked --lib browser -- --ignored
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends ffmpeg
+      - run: npm ci
+        working-directory: tests/page
+      - run: npx playwright install ffmpeg
+        working-directory: tests/page
+      # The film shows a recorded agent. With the label "agent" on the pull request, Claude Code does the job instead.
+      # That needs the secret CLAUDE_CODE_OAUTH_TOKEN, which `claude setup-token` prints.
+      - if: contains(github.event.pull_request.labels.*.name, 'agent')
+        run: npm install --global @anthropic-ai/claude-code@2.1.284 # zizmor: ignore[adhoc-packages] only for this label
+      - run: npm test
+        working-directory: tests/page
+        env:
+          LIVE_AGENT: ${{ contains(github.event.pull_request.labels.*.name, 'agent') && '1' || '' }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ contains(github.event.pull_request.labels.*.name, 'agent') && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+      - name: keep the film, and the traces of a failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: film
+          path: tests/page/results
+          retention-days: 30
+      - run: cat tests/page/results/film.md >>"$GITHUB_STEP_SUMMARY"
