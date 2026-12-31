@@ -23,6 +23,7 @@ pub mod setup;
 pub mod site;
 pub mod size;
 pub mod specs;
+pub mod status;
 pub mod store;
 pub mod table;
 pub mod text;

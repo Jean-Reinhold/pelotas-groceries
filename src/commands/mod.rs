@@ -6,6 +6,7 @@ pub mod compare;
 pub mod fill;
 pub mod list;
 pub mod page;
+pub mod status;
 
 use groceries::{
     db::Db,

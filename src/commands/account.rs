@@ -170,19 +170,8 @@ pub fn show_deliveries(db: &Db) -> Result<()> {
     Ok(())
 }
 
-pub fn run_setup(tool: &Tool, check: bool) -> Result<()> {
+pub fn run_setup(tool: &Tool) -> Result<()> {
     let db = &tool.db;
-    if check {
-        for account in &setup::ACCOUNTS {
-            let state = if SignIn::new(tool, account).works()? {
-                "signed in"
-            } else {
-                "not signed in"
-            };
-            println!("{}: {state}", account.name);
-        }
-        return Ok(());
-    }
     if !io::stdin().is_terminal() {
         return Err(Error::input(
             "setup asks questions. Run it in your own terminal: groceries setup",

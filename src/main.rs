@@ -6,11 +6,12 @@ use clap::{Parser, Subcommand};
 use commands::{
     Tool,
     account::{address, login, run_setup, show_deliveries},
-    catalog::{find, refresh_prices, stores, sync},
+    catalog::{find, refresh_prices, sync},
     compare::compare,
     fill::fill_carts,
     list::{choose, show_cart, split_quantity},
     page::{close_site, open_site, serve},
+    status::status,
 };
 use groceries::{
     delivery,
@@ -34,8 +35,8 @@ struct Cli {
 enum Command {
     /// Download the catalogue of the stores. Without a store, downloads each one that is older than 7 days
     Sync { stores: Vec<StoreId> },
-    /// Show how many products each catalogue has, and its age
-    Stores,
+    /// Show what each store still needs: the sign-in, the catalogue and the delivery fee
+    Status,
     /// List products that could fit, for each TERM and store. Quote a term that has several words
     Find {
         #[arg(required = true)]
@@ -130,11 +131,7 @@ enum Command {
     #[command(hide = true)]
     Serve,
     /// Set your delivery area and sign in to the stores. Run it in your own terminal
-    Setup {
-        /// Only show which stores you are signed in to
-        #[arg(long)]
-        check: bool,
-    },
+    Setup,
     /// Sign in to a store. Opens its login page in Chrome only when the saved sign-in does not work
     Login {
         store: StoreId,
@@ -162,7 +159,7 @@ fn run(cli: Cli) -> Result<()> {
     let db = &tool.db;
     match cli.command {
         Command::Sync { stores } => sync(&tool, stores),
-        Command::Stores => stores(db),
+        Command::Status => status(&tool),
         Command::Find {
             terms,
             limit,
@@ -246,7 +243,7 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Serve => serve(&tool),
-        Command::Setup { check } => run_setup(&tool, check),
+        Command::Setup => run_setup(&tool),
         Command::Refresh { stores } => refresh_prices(&tool, &stores),
         Command::Login {
             store,

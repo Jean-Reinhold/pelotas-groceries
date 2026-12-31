@@ -268,6 +268,14 @@ impl Db {
         Ok(products)
     }
 
+    pub fn count_products(&self, store: StoreId) -> Result<u32> {
+        Ok(self.lock().query_row(
+            "SELECT count(*) FROM product WHERE store = ?",
+            [store.slug()],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The time since the last download, or None when there is no catalogue.
     pub fn catalog_age(&self, store: StoreId) -> Result<Option<Duration>> {
         let at: Option<i64> = self

@@ -5,19 +5,16 @@ use groceries::{
     candidates::{self, Match},
     catalog::Catalog,
     compare::active_clubs,
-    db::Db,
     error::{Error, Result},
     money::Money,
     optimize::Delivery,
     product::{Product, StoreId},
     refresh,
+    status::FRESH,
     store::{self, Platform, osuper::Osuper},
     table::table,
 };
-use std::{collections::BTreeMap, thread, time::Duration};
-
-/// `sync` without a store downloads only catalogues that are older than this. Carts use prices that the tool reads again.
-const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
+use std::{collections::BTreeMap, thread};
 
 pub fn sync(tool: &Tool, stores: Vec<StoreId>) -> Result<()> {
     let db = &tool.db;
@@ -66,32 +63,6 @@ pub fn sync(tool: &Tool, stores: Vec<StoreId>) -> Result<()> {
             stores.len()
         )));
     }
-    Ok(())
-}
-
-pub fn stores(db: &Db) -> Result<()> {
-    let mut rows = vec![
-        ["STORE", "PRODUCTS", "AGE", "PRICES"]
-            .map(String::from)
-            .to_vec(),
-    ];
-    for store in StoreId::ALL {
-        let age = db
-            .catalog_age(store)?
-            .map_or("-".into(), |age| format!("{} days", age.as_secs() / 86400));
-        let prices = if store.is_live() {
-            "live, for each search"
-        } else {
-            "in the catalogue"
-        };
-        rows.push(vec![
-            store.slug().into(),
-            db.catalog(store)?.len().to_string(),
-            age,
-            prices.into(),
-        ]);
-    }
-    print!("{}", table(&rows));
     Ok(())
 }
 
