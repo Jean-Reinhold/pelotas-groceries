@@ -40,7 +40,7 @@ pub fn serve(tool: &Tool) -> Result<()> {
     let result = site.run(
         &tool.db,
         &Actions {
-            approved: &start_fill,
+            fill: &start_fill,
             link: &|store| carts::link(&tool.sessions, store),
         },
     );

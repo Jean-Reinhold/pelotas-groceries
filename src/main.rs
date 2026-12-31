@@ -153,7 +153,12 @@ enum Command {
         /// Wait this many minutes for the approval
         #[arg(long, value_name = "MINUTES", default_value_t = 0)]
         wait: u64,
+        /// The user emptied the cart of this store and did not pay, so fill it again
+        #[arg(long, value_name = "STORE")]
+        again: Vec<StoreId>,
     },
+    /// The user paid for the order at a store. Its items leave the list, so that nothing is bought twice
+    Paid { store: StoreId },
 }
 
 fn parse_money(text: &str) -> std::result::Result<Money, String> {
@@ -264,7 +269,11 @@ fn run(cli: Cli) -> Result<()> {
             wait,
             cookie,
         } => login(&tool, store, wait, cookie),
-        Command::Fill { wait } => fill_carts(&tool, wait),
+        Command::Fill { wait, again } => fill_carts(&tool, wait, &again),
+        Command::Paid { store } => {
+            db.paid(store)?;
+            show_cart(db, false)
+        }
     }
 }
 

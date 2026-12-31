@@ -5,7 +5,7 @@ use crate::{
     error::{Error, Result},
     product::{Product, StoreId},
 };
-use rusqlite::params;
+use rusqlite::{Transaction, params};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -48,6 +48,20 @@ fn check_quantity(quantity: u32) -> Result<()> {
     }
 }
 
+/// Returns how many lines changed.
+pub(crate) fn set_quantity(change: &Transaction, line: i64, quantity: u32) -> Result<usize> {
+    // The choices keep the share that the agent chose, rounded up: 2 packs for 1 become 6 packs for 3.
+    change.execute(
+        "UPDATE choice SET packs = max(1, min(?3, (for_packs * ?1 + for_quantity - 1) / for_quantity))
+         WHERE line = ?2",
+        params![quantity, line, MAX_QUANTITY],
+    )?;
+    Ok(change.execute(
+        "UPDATE line SET quantity = ? WHERE id = ?",
+        params![quantity, line],
+    )?)
+}
+
 impl Db {
     pub fn add_line(&self, name: &str, quantity: u32) -> Result<i64> {
         check_quantity(quantity)?;
@@ -75,16 +89,7 @@ impl Db {
         check_quantity(quantity)?;
         let mut db = self.lock();
         let change = db.transaction()?;
-        // The choices keep the share that the agent chose, rounded up: 2 packs for 1 become 6 packs for 3.
-        change.execute(
-            "UPDATE choice SET packs = max(1, min(?3, (for_packs * ?1 + for_quantity - 1) / for_quantity))
-             WHERE line = ?2",
-            params![quantity, line, MAX_QUANTITY],
-        )?;
-        let changed = change.execute(
-            "UPDATE line SET quantity = ? WHERE id = ?",
-            params![quantity, line],
-        )?;
+        let changed = set_quantity(&change, line, quantity)?;
         change.commit()?;
         found(line, changed)
     }

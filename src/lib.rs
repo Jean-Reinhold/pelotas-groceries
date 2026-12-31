@@ -14,6 +14,7 @@ pub mod fill;
 pub mod http;
 pub mod money;
 pub mod optimize;
+pub mod placed;
 pub mod product;
 pub mod refresh;
 pub mod search;

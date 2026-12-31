@@ -820,6 +820,7 @@ mod tests {
             product: Product::new(StoreId::Treichel, sku, "P", ""),
             packs,
             total: Money(500),
+            lines: vec![],
         }
     }
 

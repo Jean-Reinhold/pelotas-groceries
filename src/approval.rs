@@ -18,6 +18,8 @@ pub enum FillState {
     Filling,
     Done,
     Failed,
+    /// The cart lost the products of the last fill. The user has to say whether the order is paid.
+    Gone,
 }
 
 /// How far the tool is with the cart of one store.
@@ -86,6 +88,18 @@ impl Db {
         Ok(None)
     }
 
+    /// Whether the user approved a plan with an order that no run has finished.
+    pub fn waits_for_fill(&self) -> Result<bool> {
+        let fills = self.fills()?;
+        let is_over = |store| {
+            let fill: Option<&Fill> = fills.get(&store);
+            fill.is_some_and(|fill| matches!(fill.state, FillState::Done | FillState::Failed))
+        };
+        Ok(self
+            .approved()?
+            .is_some_and(|plan| !plan.orders.iter().all(|order| is_over(order.store))))
+    }
+
     pub fn set_fill(&self, store: StoreId, state: FillState, message: &str) -> Result<()> {
         self.lock().execute(
             "INSERT OR REPLACE INTO fill (store, state, message) VALUES (?, ?, ?)",
@@ -146,8 +160,15 @@ mod tests {
         assert!(db.approve(&[StoreId::Peruzzo], 3999).is_err());
         db.approve(&[StoreId::Nicolini], 3999).unwrap();
         assert_eq!(db.approved().unwrap().unwrap().total, Money(3999));
-        db.set_fill(StoreId::Nicolini, FillState::Done, "6 produtos")
-            .unwrap();
+        for (state, waits) in [
+            (FillState::Filling, true),
+            (FillState::Gone, true),
+            (FillState::Failed, false),
+            (FillState::Done, false),
+        ] {
+            db.set_fill(StoreId::Nicolini, state, "6 produtos").unwrap();
+            assert_eq!(db.waits_for_fill().unwrap(), waits, "{state:?}");
+        }
         assert_eq!(
             db.fills().unwrap()[&StoreId::Nicolini].state,
             FillState::Done

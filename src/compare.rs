@@ -9,7 +9,7 @@ use crate::{
     optimize::{self, Costs, Delivery},
     product::StoreId,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -50,7 +50,7 @@ pub struct Plan {
     pub proven: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Order {
     pub store: StoreId,
     pub lines: Vec<OrderLine>,
@@ -58,7 +58,7 @@ pub struct Order {
     pub delivery: Option<Money>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OrderLine {
     pub line: i64,
     pub packs: u32,
