@@ -2,7 +2,10 @@
 //!
 //! The window uses its own profile, apart from the user's Chrome. It does not hide that a program controls it.
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    http::local_address,
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -131,17 +134,7 @@ impl Browser {
     /// Opens a tab in a Chrome that is already open for programs, for example the user's own Chrome with the omp
     /// extension. The user is signed in to the stores there. The address must be on this computer.
     pub fn attach(address: &str) -> Result<Browser> {
-        let address = address.trim_end_matches('/');
-        let local = ["http://127.0.0.1:", "http://localhost:"];
-        if !local.iter().any(|start| {
-            address
-                .strip_prefix(start)
-                .is_some_and(|port| port.parse::<u16>().is_ok())
-        }) {
-            return Err(Error::input(
-                "GROCERIES_CHROME_URL must look like http://127.0.0.1:9222",
-            ));
-        }
+        let address = local_address("GROCERIES_CHROME_URL", address)?;
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
             .build()
@@ -360,18 +353,5 @@ mod tests {
         drop(browser);
         assert!(find_tab(&profile).is_none(), "the window is still open");
         fs::remove_dir_all(profile).unwrap();
-    }
-
-    #[test]
-    fn connects_only_to_a_chrome_on_this_computer() {
-        for address in [
-            "http://evil.example:9222",
-            "http://127.0.0.1",
-            "http://127.0.0.1:9222/x",
-            "http://127.0.0.1:1@evil.example",
-        ] {
-            let error = Browser::attach(address).err().unwrap().to_string();
-            assert!(error.contains("must look like"), "{address}: {error}");
-        }
     }
 }

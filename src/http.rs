@@ -95,17 +95,43 @@ pub trait Http: Send + Sync {
     }
 }
 
+/// Accepts only the address of a program on this computer. SETTING is the name of the variable that has it.
+pub fn local_address<'a>(setting: &str, address: &'a str) -> Result<&'a str> {
+    let address = address.trim_end_matches('/');
+    ["http://127.0.0.1:", "http://localhost:"]
+        .iter()
+        .any(|start| {
+            address
+                .strip_prefix(start)
+                .is_some_and(|port| port.parse::<u16>().is_ok())
+        })
+        .then_some(address)
+        .ok_or_else(|| Error::input(format!("{setting} must look like http://127.0.0.1:9222")))
+}
+
 /// The real client. It waits between requests, so that a catalogue download does not load the store.
 pub struct Client {
     agent: ureq::Agent,
     pause: Duration,
     next: Mutex<Instant>,
+    /// Gets every request instead of the stores.
+    fake: Option<String>,
 }
 
 impl Client {
     pub fn new(pause: Duration) -> Client {
+        Client::build(pause, None)
+    }
+
+    /// A client for tests that cannot reach a store. It asks the fake stores at this address: a request for
+    /// https://store.example/cart goes to http://127.0.0.1:PORT/store.example/cart.
+    pub fn fake(address: &str) -> Client {
+        Client::build(Duration::ZERO, Some(address.to_string()))
+    }
+
+    fn build(pause: Duration, fake: Option<String>) -> Client {
         let agent = ureq::Agent::config_builder()
-            .https_only(true)
+            .https_only(fake.is_none())
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(45)))
             .user_agent("grocery-compare/1.0")
@@ -115,6 +141,7 @@ impl Client {
             agent,
             pause,
             next: Mutex::new(Instant::now()),
+            fake,
         }
     }
 
@@ -132,9 +159,13 @@ impl Http for Client {
             host: request.host(),
             reason: e.to_string(),
         };
+        let url = match &self.fake {
+            Some(address) => format!("{address}/{}", request.url.replacen("https://", "", 1)),
+            None => request.url.to_string(),
+        };
         let mut builder = ureq::http::Request::builder()
             .method(request.method)
-            .uri(request.url);
+            .uri(url);
         for (name, value) in request.headers {
             builder = builder.header(*name, *value);
         }
@@ -223,6 +254,45 @@ mod tests {
             let http = Failing(status, AtomicU32::new(0));
             let _ = http.read("https://store.example/");
             assert_eq!(http.1.into_inner(), requests, "HTTP {status}");
+        }
+    }
+
+    #[test]
+    fn a_fake_store_gets_the_request_instead_of_the_real_one() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.server_addr());
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let request = server.recv().unwrap();
+                let url = request.url().to_string();
+                request
+                    .respond(tiny_http::Response::from_string(url))
+                    .unwrap();
+            });
+            let answer = Client::fake(&address)
+                .send(&Request::get("https://store.example/cart?id=1"))
+                .unwrap();
+            assert_eq!(answer.body, "/store.example/cart?id=1");
+        });
+        // The real client sends a sign-in only over a private connection.
+        let plain = Client::new(Duration::ZERO).send(&Request::get(&address));
+        assert!(matches!(plain, Err(Error::Network { .. })));
+    }
+
+    #[test]
+    fn accepts_only_an_address_on_this_computer() {
+        assert_eq!(
+            local_address("NAME", "http://localhost:80/").unwrap(),
+            "http://localhost:80"
+        );
+        for address in [
+            "http://evil.example:9222",
+            "http://127.0.0.1",
+            "http://127.0.0.1:9222/x",
+            "http://127.0.0.1:1@evil.example",
+        ] {
+            let error = local_address("NAME", address).unwrap_err().to_string();
+            assert!(error.contains("NAME must look like"), "{address}: {error}");
         }
     }
 
