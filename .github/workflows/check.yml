@@ -152,3 +152,14 @@ jobs:
           path: tests/page/results
           retention-days: 30
       - run: cat tests/page/results/film.md >>"$GITHUB_STEP_SUMMARY"
+
+  # One result for the rule that protects a branch.
+  all:
+    if: always()
+    needs: [private, lint, test, oldest-rust, coverage, model, page]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: jq --exit-status 'all(.[]; .result == "success")' <<<"$RESULTS"
+        env:
+          RESULTS: ${{ toJSON(needs) }}
