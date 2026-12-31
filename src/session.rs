@@ -71,6 +71,17 @@ impl Sessions {
     }
 }
 
+/// Reads the text of a `Cookie` header, with or without its name: "at=1; rt=2".
+pub fn parse(text: &str) -> Cookies {
+    let text = text.trim();
+    let start = text.get(..7).filter(|s| s.eq_ignore_ascii_case("cookie:"));
+    text[start.map_or(0, str::len)..]
+        .split(';')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+        .collect()
+}
+
 /// The value of the `Cookie` header.
 pub fn header(cookies: &Cookies) -> String {
     let pairs: Vec<String> = cookies
@@ -186,6 +197,19 @@ pub(crate) mod tests {
         };
         renew(&mut known, &response);
         assert_eq!(header(&known), "refresh=same; token=new==");
+    }
+
+    #[test]
+    fn reads_the_text_of_a_cookie_header() {
+        let expected = cookies(&[("at", "e30="), ("cart", "__ofid=0a")]);
+        for text in [
+            "at=e30=; cart=__ofid=0a",
+            "Cookie: at=e30=;cart=__ofid=0a\n",
+            "cookie:at=e30= ; cart = __ofid=0a; flag",
+        ] {
+            assert_eq!(parse(text), expected, "{text}");
+        }
+        assert_eq!(parse(" ã é "), Cookies::new());
     }
 
     #[test]

@@ -1,36 +1,25 @@
 //! Helps the user sign in to the stores that need an account.
 //!
-//! The user signs in on the page of the store, in the Chrome window of this tool. The tool never asks for a
-//! password and never reads who is signed in. It only checks whether somebody is, and keeps the cookies of the store.
+//! The user signs in on the page of the store. The tool never asks for a password and never reads who is signed in.
+//! It keeps the cookies of the store, and only the API of the store tells whether they are a sign-in.
 
 use crate::{
-    browser::Browser,
     carts,
-    error::Result,
+    error::{Error, Result},
     product::StoreId,
-    session::Sessions,
-    store::{peruzzo, stok},
+    session::Cookies,
 };
-use std::{
-    io::{BufRead, Write},
-    thread,
-    time::{Duration, Instant},
-};
+use std::io::{BufRead, Write};
 
 pub struct Account {
     pub name: &'static str,
     /// The name in the file with the sign-ins.
-    key: &'static str,
-    url: &'static str,
-    /// The page where a customer signs in or creates an account.
-    login: &'static str,
+    pub key: &'static str,
+    /// The page where a customer signs in or creates an account. Chrome sends the cookies to this address.
+    pub login: &'static str,
     pub stores: &'static [StoreId],
-    /// JavaScript that gives true only when somebody is signed in.
-    check: &'static str,
-    /// JavaScript that renews an old sign-in.
-    renew: Option<&'static str>,
     /// The cookies that hold the sign-in.
-    session: &'static [&'static str],
+    cookies: &'static [&'static str],
 }
 
 /// Nicolini fills a cart without an account.
@@ -38,81 +27,58 @@ pub const ACCOUNTS: [Account; 4] = [
     Account {
         name: "Treichel",
         key: carts::TREICHEL,
-        url: "https://delivery.atacadotreichel.com.br/",
         login: "https://delivery.atacadotreichel.com.br/login",
         stores: &[StoreId::Treichel],
-        // A visitor can fill a cart too. The cart of a customer has a profile, and the script does not read what is in it.
-        check: "location.host === 'delivery.atacadotreichel.com.br' && fetch('/api/checkout/pub/orderForm')
-            .then(answer => answer.json()).then(form => !!form.clientProfileData)",
-        renew: None,
         // The number of the cart. Whoever has it can see the address of the customer.
-        session: &["checkout.vtex.com"],
+        cookies: &["checkout.vtex.com"],
     },
     Account {
         name: "Guanabara",
         key: carts::GUANABARA,
-        url: "https://smguanabaraonline.com.br/",
         login: "https://smguanabaraonline.com.br/",
         stores: &[StoreId::GuanabaraDomPedro, StoreId::GuanabaraDAlmeida],
-        // The header has the cart in both cases, and "Entrar" only for a visitor.
-        check: "(() => {
-            const text = [...document.querySelectorAll('header')].map(header => header.innerText).join(' ')
-            return /carrinho/i.test(text) && !/entrar/i.test(text)
-        })()",
-        renew: None,
-        session: &["at", "rt"],
+        cookies: &["at", "rt"],
     },
     Account {
         name: "Peruzzo",
         key: carts::PERUZZO,
-        url: "https://www.compreperuzzo.com.br/pelotas",
         login: "https://www.compreperuzzo.com.br/pelotas/conta/login",
         stores: &[StoreId::Peruzzo],
-        // The page with the orders sends a visitor to the login page. The script does not read the page.
-        check: "location.host === 'www.compreperuzzo.com.br' && fetch('/pelotas/conta/pedidos')
-            .then(answer => answer.ok && !answer.url.includes('/conta/login'))",
-        renew: Some(peruzzo::RENEW),
-        session: &["token", "refreshToken", "session_http_only"],
+        cookies: &["token", "refreshToken", "session_http_only"],
     },
     Account {
         name: "Stok Center",
         key: carts::STOK,
-        url: stok::HOST,
         login: "https://www.stokonline.com.br/login",
         stores: &[StoreId::StokCenter],
-        check: stok::SIGNED_IN,
-        renew: None,
-        session: &["cliente-token", "vip-token", "sessao-id"],
+        // The second one is for a visitor. Stok Center shows its prices with it.
+        cookies: &["cliente-token", "vip-token", "sessao-id"],
     },
 ];
 
 impl Account {
-    /// Opens the store in Chrome and checks whether somebody is signed in there.
-    pub fn is_signed_in(&self, browser: &mut Browser) -> Result<bool> {
-        browser.go(self.url)?;
-        browser.signed_in(self.check, self.renew)
+    /// The account that a store uses. None for a store without accounts.
+    pub fn of(store: StoreId) -> Option<&'static Account> {
+        ACCOUNTS
+            .iter()
+            .find(|account| account.stores.contains(&store))
     }
 
-    /// Saves the cookies of the store from this Chrome, so that later commands need no browser.
-    pub fn save(&self, browser: &mut Browser, sessions: &Sessions) -> Result<()> {
-        sessions.save(self.key, &browser.cookies(self.url, self.session)?)
-    }
-
-    /// Shows the login page and waits until the user signed in there. Returns false when the time is over.
-    pub fn wait_for_sign_in(&self, browser: &mut Browser, limit: Duration) -> Result<bool> {
-        let deadline = Instant::now() + limit;
-        browser.go(self.login)?;
-        // The check runs beside the page, so it does not disturb the user who types there.
-        while Instant::now() < deadline {
-            if browser
-                .wait_for(self.check, Duration::from_millis(100))?
-                .is_some()
-            {
-                return Ok(true);
-            }
-            thread::sleep(Duration::from_secs(3));
+    /// Takes only the cookies that can hold a sign-in. The others say nothing about the user, or too much.
+    pub fn select(&self, all: &Cookies) -> Result<Cookies> {
+        let found: Cookies = self
+            .cookies
+            .iter()
+            .filter_map(|name| Some((name.to_string(), all.get(*name)?.clone())))
+            .collect();
+        if found.is_empty() {
+            return Err(Error::input(format!(
+                "there is no cookie of {}. It needs {}",
+                self.name,
+                self.cookies.join(", ")
+            )));
         }
-        Ok(false)
+        Ok(found)
     }
 }
 
@@ -163,6 +129,7 @@ pub fn sign_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::tests::cookies;
 
     fn try_sign_in(answers: &str, checks: &[bool]) -> (bool, usize, String) {
         let (mut output, mut done) = (Vec::new(), 0);
@@ -204,6 +171,20 @@ mod tests {
                 .as_deref(),
             Some("96010-300")
         );
+    }
+
+    #[test]
+    fn keeps_only_the_cookies_of_the_sign_in() {
+        let account = Account::of(StoreId::GuanabaraDAlmeida).unwrap();
+        let all = cookies(&[("at", "1"), ("_ga", "tracking")]);
+        assert_eq!(account.select(&all).unwrap(), cookies(&[("at", "1")]));
+        let error = account.select(&cookies(&[("_ga", "tracking")]));
+        let error = error.unwrap_err().to_string();
+        assert!(
+            error.contains("needs at, rt") && !error.contains("tracking"),
+            "{error}"
+        );
+        assert!(Account::of(StoreId::Nicolini).is_none());
     }
 
     #[test]

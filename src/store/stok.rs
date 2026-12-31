@@ -23,12 +23,6 @@ pub const API: &str =
 const IMAGES: &str = "https://produto-assets-vipcommerce-com-br.br-se1.magaluobjects.com/250x250";
 /// The delivery addresses of the customer. The cart needs only the ID of one.
 pub const ADDRESSES: &str = "https://services.vipcommerce.com.br/api-admin/v1/org/130/filial/1/loja/clientes/enderecos/getEnderecosEntrega";
-/// JavaScript that gives true only when a customer is signed in. The store refuses this request from a visitor.
-pub const SIGNED_IN: &str = r"location.host === 'www.stokonline.com.br' && /cliente-token=/.test(document.cookie) &&
-    fetch('https://services.vipcommerce.com.br/api-admin/v1/org/130/filial/1/loja/clientes/enderecos/getEnderecosEntrega', {headers: {
-        authorization: 'Bearer ' + (document.cookie.match(/cliente-token=[^;]*?(eyJ[\w-]+\.[\w-]+\.[\w-]+)/)?.[1] ?? ''),
-        'sessao-id': decodeURIComponent(document.cookie.match(/sessao-id=([^;]*)/)?.[1] ?? ''),
-        domainkey: 'stokonline.com.br', organizationid: '130'}}).then(answer => answer.ok)";
 
 static TOKEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"eyJ[\w-]+\.[\w-]+\.[\w-]+").expect("the pattern is valid"));

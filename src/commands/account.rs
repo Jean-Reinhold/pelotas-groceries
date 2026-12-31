@@ -7,15 +7,18 @@ use groceries::{
     db::Db,
     delivery,
     error::{Error, Result},
+    http::Client,
     money::Money,
     product::{Product, StoreId},
-    setup,
+    session::Cookies,
+    setup::{self, Account},
     table::table,
 };
 use std::{
     env,
     io::{self, IsTerminal},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 /// Opens a tab for a sign-in, in the Chrome window of this tool or in the Chrome at GROCERIES_CHROME_URL.
@@ -31,6 +34,53 @@ fn other_chrome() -> Option<String> {
     env::var("GROCERIES_CHROME_URL")
         .ok()
         .filter(|address| !address.is_empty())
+}
+
+/// One account of the user: its cookies, and what the API of the store says about them.
+struct SignIn<'a> {
+    tool: &'a Tool,
+    http: Client,
+    account: &'static Account,
+}
+
+impl SignIn<'_> {
+    fn new<'a>(tool: &'a Tool, account: &'static Account) -> SignIn<'a> {
+        SignIn {
+            tool,
+            http: tool.client(),
+            account,
+        }
+    }
+
+    /// Whether the store takes the saved cookies.
+    fn works(&self) -> Result<bool> {
+        carts::is_signed_in(&self.http, &self.tool.sessions, self.account.stores[0])
+    }
+
+    /// Saves the cookies and asks the store about them.
+    fn take(&self, cookies: &Cookies) -> Result<bool> {
+        let cookies = self.account.select(cookies)?;
+        self.tool.sessions.save(self.account.key, &cookies)?;
+        self.works()
+    }
+
+    /// Takes the cookies of this Chrome until the store accepts them, or until the time is over.
+    fn wait(&self, browser: &mut Browser, limit: Duration) -> Result<bool> {
+        let deadline = Instant::now() + limit;
+        let mut seen = Cookies::new();
+        loop {
+            let cookies = browser.cookies(self.account.login)?;
+            // Asks only after a cookie changed, so that a page that waits for the user does not load the store.
+            if cookies != seen && self.account.select(&cookies).is_ok() && self.take(&cookies)? {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            seen = cookies;
+            thread::sleep(Duration::from_secs(2));
+        }
+    }
 }
 
 /// A product that the store can sell now, to ask for the delivery fee.
@@ -119,12 +169,10 @@ pub fn show_deliveries(db: &Db) -> Result<()> {
 }
 
 pub fn run_setup(tool: &Tool, check: bool) -> Result<()> {
-    let (db, http, sessions) = (&tool.db, tool.client(), &tool.sessions);
-    let is_signed_in =
-        |account: &setup::Account| carts::is_signed_in(&http, sessions, account.stores[0]);
+    let db = &tool.db;
     if check {
         for account in &setup::ACCOUNTS {
-            let state = if is_signed_in(account)? {
+            let state = if SignIn::new(tool, account).works()? {
                 "signed in"
             } else {
                 "not signed in"
@@ -156,26 +204,35 @@ pub fn run_setup(tool: &Tool, check: bool) -> Result<()> {
         db.set_neighbourhood(&name)?;
     }
     println!();
-    let mut browser = None;
+    let mut browser: Option<Browser> = None;
     for account in &setup::ACCOUNTS {
+        let sign_in = SignIn::new(tool, account);
+        let mut page_is_open = false;
         let signed_in = setup::sign_in(account.name, &mut input, &mut output, || {
-            if is_signed_in(account)? {
+            if !page_is_open && sign_in.works()? {
                 return Ok(true);
             }
             let browser = match &mut browser {
                 Some(browser) => browser,
                 None => browser.insert(open_browser(tool)?),
             };
-            account.is_signed_in(browser)?;
-            // The cookies of a visitor are useful too: Stok Center shows its prices with them.
-            account.save(browser, sessions)?;
-            is_signed_in(account)
+            if sign_in.wait(browser, Duration::ZERO)? {
+                return Ok(true);
+            }
+            if !page_is_open {
+                browser.go(account.login)?;
+                page_is_open = true;
+            }
+            Ok(false)
         })?;
         if signed_in {
             // The rest of the setup works without this fee.
             if let Err(error) = read_account(tool, account.stores) {
                 eprintln!("{}: {error}", account.name);
             }
+        } else if let Some(browser) = &mut browser {
+            // The cookies of a visitor are useful too: Stok Center shows its prices with them.
+            sign_in.wait(browser, Duration::ZERO)?;
         }
     }
     drop(browser);
@@ -185,43 +242,44 @@ pub fn run_setup(tool: &Tool, check: bool) -> Result<()> {
 }
 
 pub fn login(tool: &Tool, store: StoreId, wait: u64) -> Result<()> {
-    let account = setup::ACCOUNTS
-        .iter()
-        .find(|account| account.stores.contains(&store));
-    let Some(account) = account else {
+    let Some(account) = Account::of(store) else {
         println!("{store} needs no account.");
         return Ok(());
     };
-    let (http, sessions) = (tool.client(), &tool.sessions);
-    // Another Chrome can have a newer sign-in, so the user who names one always gets it.
-    if other_chrome().is_some() || !carts::is_signed_in(&http, sessions, store)? {
-        let mut browser = open_browser(tool)?;
-        if !account.is_signed_in(&mut browser)? {
-            println!(
-                "Sign in to {} or create an account in the Chrome window. This command goes on by itself.",
-                account.name
-            );
-            if !account.wait_for_sign_in(&mut browser, Duration::from_secs(wait * 60))? {
-                return Err(Error::input(format!(
-                    "nobody signed in to {} in {wait} minutes",
-                    account.name
-                )));
-            }
-        }
-        account.save(&mut browser, sessions)?;
-        drop(browser);
-        if !carts::is_signed_in(&http, sessions, store)? {
-            return Err(Error::data(format!(
-                "{} does not take the sign-in outside Chrome",
-                account.name
-            )));
-        }
+    let old = tool.sessions.get(account.key)?;
+    let result = sign_in(&SignIn::new(tool, account), wait);
+    if !matches!(result, Ok(true)) && !old.is_empty() {
+        // What was there before can still work.
+        tool.sessions.save(account.key, &old)?;
+    }
+    if !result? {
+        return Err(Error::input(format!(
+            "nobody signed in to {} in {wait} minutes",
+            account.name
+        )));
     }
     println!(
         "{}: signed in. The next commands need no browser.",
         account.name
     );
     read_account(tool, account.stores)
+}
+
+fn sign_in(sign_in: &SignIn, wait: u64) -> Result<bool> {
+    // Another Chrome can have a newer sign-in, so the user who names one always gets it.
+    if other_chrome().is_none() && sign_in.works()? {
+        return Ok(true);
+    }
+    let mut browser = open_browser(sign_in.tool)?;
+    if sign_in.wait(&mut browser, Duration::ZERO)? {
+        return Ok(true);
+    }
+    println!(
+        "Sign in to {} or create an account in the Chrome window. This command goes on by itself.",
+        sign_in.account.name
+    );
+    browser.go(sign_in.account.login)?;
+    sign_in.wait(&mut browser, Duration::from_secs(wait * 60))
 }
 
 /// Saves what only the account of the user shows: the fee for its address, and the club prices.

@@ -1,14 +1,15 @@
-//! Drives a visible Chrome window, where the user signs in on the page of a store. Nothing else needs a browser.
+//! Shows the login page of a store in a visible Chrome window, and reads the cookies of the sign-in.
 //!
-//! The window uses its own profile, apart from the user's Chrome. It does not hide that a program controls it.
+//! Nothing else needs a browser, and no script runs in the page. The window uses its own profile, apart from the
+//! user's Chrome. It does not hide that a program controls it.
 
 use crate::{
     error::{Error, Result},
     http::local_address,
+    session::Cookies,
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs,
     net::TcpStream,
     path::{Path, PathBuf},
@@ -231,30 +232,14 @@ impl Browser {
         Err(failed(method, "no answer after 30 seconds"))
     }
 
-    /// Runs JavaScript in the page and returns its value. Waits for a promise.
-    pub fn run(&mut self, script: &str) -> Result<Value> {
-        let mut answer = self.call(
-            "Runtime.evaluate",
-            json!({"expression": script, "awaitPromise": true, "returnByValue": true}),
-        )?;
-        if let Some(error) = answer.get("exceptionDetails") {
-            let text = error["exception"]["description"]
-                .as_str()
-                .unwrap_or("the page script failed");
-            return Err(failed("page", text.lines().next().unwrap_or_default()));
-        }
-        Ok(answer["result"]["value"].take())
-    }
-
-    /// The cookies with these names that Chrome sends to the address. They can be a sign-in, so never print them.
-    pub fn cookies(&mut self, url: &str, names: &[&str]) -> Result<BTreeMap<String, String>> {
+    /// The cookies that Chrome sends to the address. They can be a sign-in, so never print them.
+    pub fn cookies(&mut self, url: &str) -> Result<Cookies> {
         let answer = self.call("Network.getCookies", json!({"urls": [url]}))?;
         Ok(answer["cookies"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|cookie| Some((cookie["name"].as_str()?, cookie["value"].as_str()?)))
-            .filter(|(name, _)| names.contains(name))
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect())
     }
@@ -265,36 +250,6 @@ impl Browser {
             Some(error) => Err(failed("cannot open the page", error)),
             None => Ok(()),
         }
-    }
-
-    /// Waits until the script gives a value other than null, false or an empty string.
-    pub fn wait_for(&mut self, script: &str, limit: Duration) -> Result<Option<Value>> {
-        let deadline = Instant::now() + limit;
-        while Instant::now() < deadline {
-            match self.run(script) {
-                Ok(Value::Null | Value::Bool(false)) => {}
-                Ok(Value::String(text)) if text.is_empty() => {}
-                Ok(value) => return Ok(Some(value)),
-                // The page can change while the script runs.
-                Err(Error::Network { reason, .. })
-                    if reason.contains("context") || reason.contains("navigated") => {}
-                Err(error) => return Err(error),
-            }
-            thread::sleep(Duration::from_millis(200));
-        }
-        Ok(None)
-    }
-
-    /// Checks whether somebody is signed in to the store of this page. CHECK gives true for a customer.
-    /// When it fails, runs RENEW once, which asks the store to renew an old sign-in.
-    pub fn signed_in(&mut self, check: &str, renew: Option<&str>) -> Result<bool> {
-        if let Some(renew) = renew {
-            if self.wait_for(check, Duration::from_secs(3))?.is_some() {
-                return Ok(true);
-            }
-            self.run(renew)?;
-        }
-        Ok(self.wait_for(check, Duration::from_secs(10))?.is_some())
     }
 }
 
@@ -326,30 +281,21 @@ mod tests {
     /// Run with: cargo test browser -- --ignored
     #[test]
     #[ignore = "opens a Chrome window"]
-    fn runs_a_script_and_reads_an_answer() {
+    fn reads_the_cookies_of_a_page() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", server.server_addr());
+        thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let cookie = tiny_http::Header::from_bytes("Set-Cookie", "at=1; HttpOnly").unwrap();
+                let _ = request.respond(tiny_http::Response::from_string("ok").with_header(cookie));
+            }
+        });
         let profile = std::env::temp_dir().join(format!("groceries-chrome-{}", std::process::id()));
         let mut browser = Browser::open(&profile).unwrap();
-        assert_eq!(browser.run("Promise.resolve(6 * 7)").unwrap(), 42);
-        assert!(
-            browser
-                .run("missing.name")
-                .unwrap_err()
-                .to_string()
-                .contains("ReferenceError")
-        );
-        browser.go("data:text/html,<title>ok</title>").unwrap();
-        assert_eq!(
-            browser
-                .wait_for("document.title", Duration::from_secs(5))
-                .unwrap(),
-            Some("ok".into())
-        );
-        assert_eq!(
-            browser
-                .wait_for("null", Duration::from_millis(300))
-                .unwrap(),
-            None
-        );
+        assert_eq!(browser.cookies(&address).unwrap(), Cookies::new());
+        browser.go(&address).unwrap();
+        // Also a cookie that no script in the page can read.
+        assert_eq!(browser.cookies(&address).unwrap()["at"], "1");
         drop(browser);
         assert!(find_tab(&profile).is_none(), "the window is still open");
         fs::remove_dir_all(profile).unwrap();
