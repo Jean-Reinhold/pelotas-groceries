@@ -146,12 +146,12 @@ impl<H: Http> Cart for TreichelCart<'_, H> {
         })
     }
 
-    fn change(&mut self, item: &Item, have: i64) -> Result<()> {
-        let sku = item.product.sku.as_str();
-        let (action, change) = if have < self.amount(item) {
+    fn change(&mut self, sku: &str, have: i64, want: i64) -> Result<()> {
+        let quantity = want / 1000;
+        let (action, change) = if have < want {
             (
                 "items",
-                json!({"id": sku, "quantity": item.packs, "seller": "1"}),
+                json!({"id": sku, "quantity": quantity, "seller": "1"}),
             )
         } else {
             let form = self.form()?;
@@ -167,7 +167,7 @@ impl<H: Http> Cart for TreichelCart<'_, H> {
                 [] => return Ok(()),
                 [index] => (
                     "items/update",
-                    json!({"index": index, "quantity": item.packs}),
+                    json!({"index": index, "quantity": quantity}),
                 ),
                 _ => {
                     return Err(Error::data(
@@ -249,25 +249,25 @@ impl<H: Http> Cart for NicoliniCart<'_, H> {
         })
     }
 
-    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
-        let sku: u64 = item
-            .product
-            .sku
+    fn change(&mut self, sku: &str, _: i64, want: i64) -> Result<()> {
+        let sku: u64 = sku
             .parse()
             .map_err(|_| Error::data("the Nicolini SKU is not a number"))?;
+        let quantity = want / 1000;
         let cart = self.send("", None)?;
         let line = cart["items"]
             .as_array()
             .and_then(|items| items.iter().find(|line| line["id"] == sku));
         match line {
+            // The store refuses an update to zero.
+            Some(line) if quantity == 0 => {
+                self.send("/remove-item", Some(json!({"key": line["key"]})))?
+            }
             Some(line) => self.send(
                 "/update-item",
-                Some(json!({"key": line["key"], "quantity": item.packs})),
+                Some(json!({"key": line["key"], "quantity": quantity})),
             )?,
-            None => self.send(
-                "/add-item",
-                Some(json!({"id": sku, "quantity": item.packs})),
-            )?,
+            None => self.send("/add-item", Some(json!({"id": sku, "quantity": quantity})))?,
         };
         Ok(())
     }
@@ -403,12 +403,12 @@ impl<H: Http> Cart for PeruzzoCart<'_, H> {
         })
     }
 
-    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
-        let quantity = self.amount(item) as f64 / 1000.0;
+    fn change(&mut self, sku: &str, _: i64, want: i64) -> Result<()> {
+        let quantity = want as f64 / 1000.0;
         self.shop(
             "mutation AddOrUpdateCartItem($data: AddOrUpdateCartItemInput!) {
                 addOrUpdateCartItem(data: $data) { cartItem { id } } }",
-            json!({"data": {"productId": item.product.sku, "quantity": quantity, "storeId": "3"}}),
+            json!({"data": {"productId": sku, "quantity": quantity, "storeId": "3"}}),
         )?;
         Ok(())
     }
@@ -431,7 +431,7 @@ impl<'a, H: Http> StokCart<'a, H> {
         let customer = stok::Visit::customer(&sessions.get(STOK)?)
             .ok_or_else(|| no_sign_in(StoreId::StokCenter))?;
         // The store refuses this request from a visitor.
-        match customer.ask(http, stok::ADDRESSES, None) {
+        match customer.ask(http, "GET", stok::ADDRESSES, None) {
             Ok(mut answer) => Ok(StokCart {
                 http,
                 customer,
@@ -442,9 +442,9 @@ impl<'a, H: Http> StokCart<'a, H> {
         }
     }
 
-    fn shop(&self, path: &str, change: Option<Value>) -> Result<Value> {
+    fn shop(&self, method: &'static str, path: &str, json: Option<Value>) -> Result<Value> {
         let url = format!("{}{path}", stok::API);
-        Ok(self.customer.ask(self.http, &url, change)?["data"].take())
+        Ok(self.customer.ask(self.http, method, &url, json)?["data"].take())
     }
 
     /// The fee and the first delivery window for the address of the account, for an order of this many units.
@@ -452,6 +452,7 @@ impl<'a, H: Http> StokCart<'a, H> {
         let address = id(&main_address(&self.addresses, "principal")?)
             .ok_or_else(|| Error::data("cannot read the address of the account"))?;
         delivery::stok(&self.shop(
+            "GET",
             &format!("/compras/checkout/calcular_frete/endereco/{address}/total_itens/{units}?peso_itens=0&tipo_cliente=1"),
             None,
         )?)
@@ -460,7 +461,7 @@ impl<'a, H: Http> StokCart<'a, H> {
 
 impl<H: Http> Cart for StokCart<'_, H> {
     fn read(&mut self) -> Result<HeldItems> {
-        held(&self.shop("/carrinhos", None)?["itens"], |item| {
+        held(&self.shop("GET", "/carrinhos", None)?["itens"], |item| {
             // A set of products has no product ID of its own.
             let sku = if item["tipo"] == 1 {
                 id(&item["produto_id"])?
@@ -481,16 +482,26 @@ impl<H: Http> Cart for StokCart<'_, H> {
         })
     }
 
-    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
-        let id: u64 = item
-            .product
-            .sku
+    fn change(&mut self, sku: &str, _: i64, want: i64) -> Result<()> {
+        let product: u64 = sku
             .parse()
             .map_err(|_| Error::data("the Stok Center SKU is not a number"))?;
-        self.shop(
-            "/carrinhos/atualizar_item/omnichannel",
-            Some(json!({"mercadoria_id": id, "quantidade": item.packs, "tipo": 1})),
-        )?;
+        if want > 0 {
+            self.shop(
+                "POST",
+                "/carrinhos/atualizar_item/omnichannel",
+                Some(json!({"mercadoria_id": product, "quantidade": want / 1000, "tipo": 1})),
+            )?;
+            return Ok(());
+        }
+        // Only the number of the line in the cart removes a product.
+        let cart = self.shop("GET", "/carrinhos", None)?;
+        let lines = cart["itens"].as_array().into_iter().flatten();
+        for line in lines.filter(|line| line["tipo"] == 1 && line["produto_id"] == product) {
+            let line = id(&line["item_id"])
+                .ok_or_else(|| Error::data("cannot read a product in the cart"))?;
+            self.shop("DELETE", &format!("/carrinhos/remover_item/{line}"), None)?;
+        }
         Ok(())
     }
 
@@ -631,11 +642,11 @@ impl<H: Http> Cart for OsuperCart<'_, H> {
         })
     }
 
-    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
+    fn change(&mut self, sku: &str, _: i64, want: i64) -> Result<()> {
         self.shop(
             "mutation UpdateCartItem($storeId: ID!, $productId: ID!, $quantity: Float!) {
                 updateCartItem(storeId: $storeId, productId: $productId, quantity: $quantity) { id } }",
-            json!({"productId": item.product.sku, "quantity": self.amount(item) as f64 / 1000.0}),
+            json!({"productId": sku, "quantity": want as f64 / 1000.0}),
         )?;
         Ok(())
     }
@@ -822,8 +833,8 @@ mod tests {
         let read = cart.read().unwrap();
         assert_eq!((read["7"].amount, read["7"].total), (3000, Money(599)));
         assert_eq!(read["9"].total, Money(100));
-        cart.change(&item("8", 2), 0).unwrap();
-        cart.change(&item("7", 2), 3000).unwrap();
+        cart.change("8", 0, 2000).unwrap();
+        cart.change("7", 3000, 2000).unwrap();
         let sent = http.sent.lock().unwrap();
         assert_eq!(
             (sent[2].0.as_str(), sent[2].2.as_str()),
@@ -897,8 +908,9 @@ mod tests {
         let mut banana = item("5", 8);
         banana.product.by_weight = true;
         banana.product.content = Some(Content::new(0.1, Unit::Kilogram));
-        cart.change(&banana, 0).unwrap();
-        let error = cart.change(&banana, 0).unwrap_err().to_string();
+        assert_eq!(cart.amount(&banana), 800);
+        cart.change("5", 0, 800).unwrap();
+        let error = cart.change("5", 0, 800).unwrap_err().to_string();
         assert_eq!(error, "Produto indisponível");
         let sent = http.sent.lock().unwrap();
         assert!(sent[1].2.contains(r#""refreshToken":"r=""#));
@@ -945,13 +957,50 @@ mod tests {
         assert_eq!(read["set 3"].total, Money(935));
         assert_eq!(cart.fee(&[item("7", 6)]).unwrap(), Some(Money(1790)));
         assert_eq!(
-            cart.change(&item("7", 99), 0).unwrap_err().to_string(),
+            cart.change("7", 6000, 99_000).unwrap_err().to_string(),
             "Quantidade máxima"
         );
         let sent = http.sent.lock().unwrap();
         assert!(sent[0].1.contains("authorization: Bearer eyJa.b.c"));
         assert!(sent[0].1.contains("sessao-id: s/1"));
         assert!(sent[2].0.contains("/endereco/5/total_itens/6?"));
+    }
+
+    #[test]
+    fn a_product_leaves_every_cart_the_way_its_store_wants() {
+        let sessions = Temporary::create();
+        let form = r#"{"orderFormId":"ab12","items":[{"id":"7","quantity":3}]}"#;
+        let http = store(&[(200, form), (200, form), (200, "{}")]);
+        let mut cart = TreichelCart::open(&http, &sessions.0, None).unwrap();
+        cart.change("7", 3000, 0).unwrap();
+        let sent = http.sent.lock().unwrap().pop().unwrap();
+        assert_eq!(sent.2, r#"{"orderItems":[{"index":0,"quantity":0}]}"#);
+
+        let http = store(&[
+            (200, "{}"),
+            (200, r#"{"items":[{"id":7,"key":"k"}]}"#),
+            (200, "{}"),
+        ]);
+        http.answers.lock().unwrap()[2].headers = vec![("Cart-Token".into(), "t".into())];
+        let mut cart = NicoliniCart::open(&http, &sessions.0, None).unwrap();
+        cart.change("7", 3000, 0).unwrap();
+        let sent = http.sent.lock().unwrap().pop().unwrap();
+        assert!(sent.0.ends_with("/cart/remove-item"));
+        assert_eq!(sent.2, r#"{"key":"k"}"#);
+
+        sessions
+            .0
+            .save(STOK, &cookies(&[("cliente-token", "eyJa.b.c")]))
+            .unwrap();
+        // The set of products has the number 7 too, and it stays.
+        let items =
+            r#"{"data":{"itens":[{"tipo":2,"item_id":7},{"tipo":1,"item_id":31,"produto_id":7}]}}"#;
+        let http = store(&[(200, r#"{"data":[]}"#), (200, items), (200, "{}")]);
+        let mut cart = StokCart::open(&http, &sessions.0).unwrap();
+        cart.change("7", 3000, 0).unwrap();
+        let sent = http.sent.lock().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert!(sent[2].0.starts_with("DELETE ") && sent[2].0.ends_with("/remover_item/31"));
     }
 
     #[test]
@@ -968,7 +1017,7 @@ mod tests {
         ]);
         http.answers.lock().unwrap()[3].headers = vec![("Cart-Token".into(), "t1".into())];
         let mut cart = NicoliniCart::open(&http, &sessions.0, None).unwrap();
-        cart.change(&item("7", 2), 0).unwrap();
+        cart.change("7", 0, 2000).unwrap();
         assert_eq!(cart.read().unwrap()["7"].total, Money(438));
         let sent = http.sent.lock().unwrap();
         assert!(sent[2].0.ends_with("/cart/add-item"));

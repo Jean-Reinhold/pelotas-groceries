@@ -52,12 +52,17 @@ impl Visit {
         })
     }
 
-    /// Sends one request. CHANGE makes it a write.
-    pub fn ask(&self, http: &impl Http, url: &str, change: Option<Value>) -> Result<Value> {
+    pub fn ask(
+        &self,
+        http: &impl Http,
+        method: &'static str,
+        url: &str,
+        json: Option<Value>,
+    ) -> Result<Value> {
         carts::ask(
             http,
             &Request {
-                method: if change.is_some() { "POST" } else { "GET" },
+                method,
                 url,
                 headers: &[
                     ("authorization", &self.bearer),
@@ -65,7 +70,7 @@ impl Visit {
                     ("domainkey", "stokonline.com.br"),
                     ("organizationid", "130"),
                 ],
-                json: change.map(|change| change.to_string()),
+                json: json.map(|json| json.to_string()),
             },
         )
     }
@@ -191,7 +196,7 @@ impl<H: Http> Stok<H> {
                 "Stok Center shows its prices after a sign-in. Run: groceries login stok-center",
             )
         })?;
-        visit.ask(&self.http, &format!("{API}{path}"), None)
+        visit.ask(&self.http, "GET", &format!("{API}{path}"), None)
     }
 }
 

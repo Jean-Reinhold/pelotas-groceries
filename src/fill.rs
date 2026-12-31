@@ -42,8 +42,8 @@ pub trait Cart {
 
     fn read(&mut self) -> Result<HeldItems>;
 
-    /// Changes one product from the amount that the cart has to the amount of the item.
-    fn change(&mut self, item: &Item, have: i64) -> Result<()>;
+    /// Changes one product from the amount that the cart has to another one. Zero takes the product out.
+    fn change(&mut self, sku: &str, have: i64, want: i64) -> Result<()>;
 
     /// The delivery fee of the store for this cart. None means that the store does not show it yet.
     fn fee(&mut self, _items: &[Item]) -> Result<Option<Money>> {
@@ -92,7 +92,8 @@ pub fn fill(cart: &mut dyn Cart, items: &[Item]) -> Result<String> {
     for item in items {
         let amount = have(&before, item);
         if amount != cart.amount(item) {
-            cart.change(item, amount)
+            let want = cart.amount(item);
+            cart.change(&item.product.sku, amount, want)
                 .map_err(|error| Error::data(format!("{}: {error}", item.product.name)))?;
         }
     }
@@ -165,16 +166,11 @@ mod tests {
         fn read(&mut self) -> Result<HeldItems> {
             Ok(self.cart.clone())
         }
-        fn change(&mut self, item: &Item, have: i64) -> Result<()> {
-            assert_eq!(
-                have,
-                self.cart
-                    .get(&item.product.sku)
-                    .map_or(0, |held| held.amount)
-            );
-            let amount = self.amount(item).min(self.limit * 1000);
+        fn change(&mut self, sku: &str, have: i64, want: i64) -> Result<()> {
+            assert_eq!(have, self.cart.get(sku).map_or(0, |held| held.amount));
+            let amount = want.min(self.limit * 1000);
             self.cart.insert(
-                item.product.sku.clone(),
+                sku.to_string(),
                 Held {
                     amount,
                     total: Money(amount / 2),
