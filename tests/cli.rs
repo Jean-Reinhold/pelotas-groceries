@@ -547,6 +547,85 @@ fn an_old_access_token_is_renewed_once_and_saved() {
 }
 
 #[test]
+fn a_store_that_refuses_is_not_asked_again() {
+    let user = User::at(&[Nicolini, Peruzzo, StokCenter]);
+    user.list(&["milk", "coffee"], &[Nicolini, Peruzzo, StokCenter]);
+    user.stores.refuse(Nicolini);
+    // The first page of the catalogue, and then the first product and the fee.
+    for (arguments, requests, others) in [
+        (
+            &["sync", "nicolini", "peruzzo"][..],
+            1,
+            "Peruzzo: saved 11 products",
+        ),
+        (
+            &["refresh"],
+            2,
+            "Peruzzo: no price changed\nStok Center: no price changed",
+        ),
+    ] {
+        let before = user.stores.requests(Nicolini).len();
+        let run = user.run(arguments.iter().copied());
+        assert!(!run.works);
+        says(
+            &run.err,
+            "Nicolini: pelotas.supernicolini.com.br refused the request with HTTP 403. Stopped",
+        );
+        says(&(run.out + &run.err), others);
+        let asked = user.stores.requests(Nicolini).split_off(before);
+        let different: BTreeSet<&String> = asked.iter().collect();
+        assert_eq!(
+            (asked.len(), different.len()),
+            (requests, requests),
+            "{asked:?}"
+        );
+    }
+}
+
+#[test]
+fn a_store_that_refuses_does_not_stop_the_other_cart() {
+    let user = User::at(&[Nicolini, StokCenter]);
+    user.list(&["milk", "candy"], &[Nicolini, StokCenter]);
+    let page = user.open_page();
+    page.pick(&[(Nicolini, &["milk"]), (StokCenter, &["candy"])]);
+    user.stores.refuse(Nicolini);
+    let before = user.stores.requests(Nicolini).len();
+    page.approve(&[Nicolini, StokCenter]);
+    let reason = user.fails(["fill"]);
+    says(
+        &reason,
+        "Nicolini: pelotas.supernicolini.com.br refused the request",
+    );
+    says(&reason, "1 of 2 carts are not ready");
+    assert_eq!(user.stores.requests(Nicolini).len(), before + 1);
+    assert_eq!(user.cart(StokCenter), [("candy", 4.0)].into());
+}
+
+#[test]
+fn refresh_tells_what_changed_and_keeps_the_fee_of_the_user() {
+    let user = User::at(&[Nicolini, StokCenter]);
+    user.list(&["milk", "coffee"], &[Nicolini, StokCenter]);
+    user.ok(["delivery", "stok-center", "5.00"]);
+    let sku = |good| product(Nicolini, good).sku;
+    user.stores.set_price(Nicolini, &sku("milk"), 459);
+    user.stores.set_stock(Nicolini, &sku("coffee"), 0);
+    user.stores.set_fee(Nicolini, 1299);
+    user.stores.set_fee(StokCenter, 1990);
+    assert_eq!(
+        user.ok(["refresh"]),
+        "Nicolini: LEITE LV SERRANA INTEGRAL 1L: R$ 4.39 -> R$ 4.59\n\
+         Nicolini: CAFE PO DA PRACA TRAD 500G: R$ 35.90 -> not sold now\n\
+         Nicolini: delivery: R$ 9.99 -> R$ 12.99\n\
+         Stok Center: no price changed\n"
+    );
+    let compared = read_json(&user.ok(["compare", "--json"]));
+    assert_eq!(compared["deliveries"]["nicolini"]["fee"], 1299);
+    assert_eq!(compared["deliveries"]["stok-center"]["fee"], 500);
+    let nothing = "Nicolini: no price changed\nStok Center: no price changed\n";
+    assert_eq!(user.ok(["refresh"]), nothing);
+}
+
+#[test]
 fn choose_takes_a_cheaper_lookalike_only_with_a_reason() {
     let user = User::at(&StoreId::ALL);
     for good in ["milk", "rice", "paper"] {
@@ -608,4 +687,59 @@ fn four_candies_cost_the_price_from_four_units() {
         json!([{"sku": "7008", "name": "Bala De Goma Docinho 100g", "quantity": 4, "total": 1516}])
     );
     assert!(!user.ok(["fill"]).contains("price changed"));
+}
+
+#[test]
+fn a_store_with_too_few_units_gives_a_failed_cart() {
+    let user = User::with_everything();
+    let page = user.open_page();
+    page.pick(SIX_ORDERS);
+    // Somebody else bought most of it after the tool read the prices.
+    for (store, goods) in SIX_ORDERS {
+        let sku = product(*store, goods[0]).sku;
+        user.stores.set_stock(*store, &sku, 1);
+    }
+    page.approve(&stores_of(SIX_ORDERS));
+    let reason = user.fails(["fill"]);
+    for (store, goods) in SIX_ORDERS {
+        let mut lines = reason.lines();
+        let line = lines.find(|line| line.starts_with(store.name())).unwrap();
+        says(line, &product(*store, goods[0]).name);
+    }
+    says(&reason, "6 of 6 carts are not ready");
+}
+
+#[test]
+fn status_goes_on_when_a_store_does_not_answer() {
+    let user = User::at(&StoreId::ALL);
+    for account in &ACCOUNTS {
+        user.stores.silence(account.stores[0]);
+        let run = user.run(["status"]);
+        assert!(run.works);
+        for row in run.out.lines().skip(1) {
+            let store: StoreId = row.split(' ').next().unwrap().parse().unwrap();
+            says(
+                row,
+                match store {
+                    Nicolini => "  not needed  ",
+                    _ if account.stores.contains(&store) => "  no answer  ",
+                    _ => "  yes  ",
+                },
+            );
+            assert!(row.ends_with("  ready"), "{row}");
+        }
+        says(&run.err, &format!("{}: no answer from ", account.name));
+        assert_eq!(run.err.lines().count(), 1, "{}", run.err);
+        user.stores.allow(account.stores[0]);
+    }
+}
+
+#[test]
+fn the_catalogue_of_nicolini_survives_a_broken_page() {
+    let user = User::new();
+    user.stores.break_page("/loja/page/2/");
+    let run = user.run(["sync", "nicolini"]);
+    assert!(run.works, "{}", run.err);
+    says(&run.err, "page 2 is broken at the store");
+    says(&run.err, "saved 6 products");
 }
