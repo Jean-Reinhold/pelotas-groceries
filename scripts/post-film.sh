@@ -34,7 +34,7 @@ marker="<!-- film: $name -->"
     # The number after the address makes GitHub load the new film instead of the one that it remembers.
     echo "![The film of the test](https://raw.githubusercontent.com/$repo/films/$name.gif?$commit)"
     echo
-    echo "[Watch it with controls](https://github.com/$repo/blob/films/$name.mp4)"
+    echo "[Download it as a sharper video](https://github.com/$repo/raw/films/$name.mp4)"
     echo
   fi
   cat "$folder/film.md"
