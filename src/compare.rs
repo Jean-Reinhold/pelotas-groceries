@@ -455,8 +455,13 @@ mod tests {
     fn never_splits_an_order_between_the_branches_of_guanabara() {
         use StoreId::{GuanabaraDAlmeida, GuanabaraDomPedro, Nicolini};
         let stores = [GuanabaraDomPedro, GuanabaraDAlmeida, Nicolini];
+        // Each line is cheaper at another store, so a split over all three would cost least.
         let lines = (1..=3)
-            .map(|id| line(id, stores.map(|s| choice(s, 9000, None, 1, None))))
+            .map(|id| {
+                let price = |at: usize| if at + 1 == id { 8000 } else { 9500 };
+                let choices = (0..3).map(|at| choice(stores[at], price(at), None, 1, None));
+                line(id as i64, choices)
+            })
             .collect();
         let result = Comparison::new(lines, stores.map(|s| (s, fee(0))).into(), BTreeSet::new());
         let both = |p: &Plan| p.orders.iter().filter(|o| o.store != Nicolini).count() == 2;

@@ -668,6 +668,25 @@ fn choose_takes_a_cheaper_lookalike_only_with_a_reason() {
 }
 
 #[test]
+fn a_list_of_twelve_lines_is_compared_before_the_page_asks_again() {
+    let user = User::at(&StoreId::ALL);
+    user.list(&ALL_GOODS, &StoreId::ALL);
+    user.list(&ALL_GOODS[..4], &StoreId::ALL);
+    let mut command = user.start(["compare"]);
+    // An open page asks every two seconds, and a fill compares several times.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while command.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            command.kill().unwrap();
+            command.wait().unwrap();
+            panic!("the comparison of 12 lines at 7 stores takes more than two seconds");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    says(&finish(command).out, "# Best plan: ");
+}
+
+#[test]
 fn four_candies_cost_the_price_from_four_units() {
     let user = User::at(&[StokCenter]);
     user.list(&["candy"], &[StokCenter]);
