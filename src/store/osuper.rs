@@ -10,7 +10,7 @@ use crate::{
     http::{Http, Request},
     money::Money,
     product::{Product, StoreId, valid_ean},
-    size::{Content, Unit},
+    size::{Content, Unit, whole_units},
 };
 use regex::Regex;
 use serde::Deserialize;
@@ -226,11 +226,8 @@ impl Hit {
             .min
             .filter(|min| weighed && *min > 0.0)
             .unwrap_or(1.0);
-        let units = quantity
-            .in_stock
-            .unwrap_or(0.0)
-            .min(quantity.max.unwrap_or(f64::MAX))
-            / unit;
+        let stock = quantity.in_stock.unwrap_or(0.0);
+        let units = whole_units(stock.min(quantity.max.unwrap_or(f64::MAX)), unit);
         if units < 1.0 || pricing.price <= 0.0 {
             return None;
         }
@@ -257,8 +254,8 @@ impl Hit {
             brand: self.brand.map(|brand| brand.name),
             price: Some(normal),
             club_price: club,
-            // A limit in kilograms becomes a number of units. The small number corrects 10 / 0.2.
-            club_limit: limit.map(|limit| (limit / unit + 0.0001) as u32),
+            // A limit in kilograms becomes a number of units.
+            club_limit: limit.map(|limit| whole_units(limit, unit) as u32),
             list_price: sale.map(|_| Money::from_reais(pricing.price)),
             by_weight: weighed,
             content: if weighed {

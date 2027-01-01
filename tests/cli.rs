@@ -770,6 +770,20 @@ fn four_candies_cost_the_price_from_four_units() {
 }
 
 #[test]
+fn the_last_units_of_weighed_goods_are_for_sale() {
+    let user = User::at(&[GuanabaraDomPedro]);
+    // The store has 1.2 kg, and one unit in the cart is 0.1 kg.
+    let sku = product(GuanabaraDomPedro, "bananas").sku;
+    user.stores.set_stock(GuanabaraDomPedro, &sku, 12);
+    let found = read_json(&user.ok(["find", "--json", "banana prata"]));
+    let bananas = &found[0]["stores"]["guanabara-dom-pedro"][0];
+    assert_eq!(
+        (&bananas["sku"], &bananas["max_quantity"]),
+        (&json!(sku), &json!(12))
+    );
+}
+
+#[test]
 fn a_cart_is_filled_after_the_approval_and_only_once() {
     let user = User::at(&[Nicolini, StokCenter]);
     user.list(&["milk", "candy"], &[Nicolini, StokCenter]);

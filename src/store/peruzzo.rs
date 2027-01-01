@@ -8,7 +8,7 @@ use crate::{
     http::Http,
     money::Money,
     product::{Product, StoreId},
-    size::{Content, Unit},
+    size::{Content, Unit, whole_units},
 };
 use regex::Regex;
 use serde::Deserialize;
@@ -54,7 +54,7 @@ impl Item {
         let per_unit = weight.unwrap_or(1.0);
         let units = self
             .stock
-            .map_or(f64::MAX, |stock| stock / per_unit)
+            .map_or(f64::MAX, |stock| whole_units(stock, per_unit))
             .min(self.limit_sale_cart.unwrap_or(f64::MAX));
         if units < 1.0 || self.price <= 0.0 {
             return None;
@@ -85,7 +85,7 @@ impl Item {
             },
             list_price: sale.filter(|_| !club).map(|_| full),
             club_price: sale.filter(|_| club),
-            club_limit: limit.map(|limit| (limit / per_unit + 0.0001) as u32),
+            club_limit: limit.map(|limit| whole_units(limit, per_unit) as u32),
             by_weight: weight.is_some(),
             content: weight
                 .map(|w| Content::new(w, Unit::Kilogram))

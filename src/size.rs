@@ -103,6 +103,11 @@ impl std::fmt::Display for Content {
     }
 }
 
+/// How many units of one size are in an amount. The small number corrects 1.2 kg / 0.1 kg, which gives 11.999.
+pub fn whole_units(amount: f64, unit: f64) -> f64 {
+    (amount / unit + 0.0001).floor()
+}
+
 fn pattern(text: &str) -> Regex {
     Regex::new(text).expect("the pattern is valid")
 }
