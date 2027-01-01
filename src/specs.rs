@@ -3,7 +3,11 @@
 //! A cheaper product is no saving when it is smaller, thinner or a different kind. The agent decides,
 //! but the tool lists every difference that it can read, and the choice needs a reason.
 
-use crate::{product::Product, size::Content, text::fold};
+use crate::{
+    product::Product,
+    size::{Content, Unit},
+    text::fold,
+};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -67,6 +71,10 @@ static METERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b([0-9]+(?:\.[0-9]+)?) ?(?:m|mt|mts|metros)\b").expect("the pattern is valid")
 });
 
+/// "banana kg" asks for one kilogram, because the stores name the goods that they weigh like this.
+static KILOGRAM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)[^0-9 ] +kg$").expect("the pattern is valid"));
+
 /// Puts one space around every word, so that a search for " int " does not find "pinta".
 fn plain(name: &str) -> String {
     format!(
@@ -96,7 +104,9 @@ fn total(content: Content, packs: u32) -> Content {
 /// Every difference between a line and a product that the names show. An empty list means that none is visible.
 pub fn differences(line: &str, quantity: u32, product: &Product, packs: u32) -> Vec<String> {
     let mut found = Vec::new();
-    if let Some(need) = Content::from_name(line).map(|need| total(need, quantity)) {
+    let kilogram = || (KILOGRAM.is_match(line)).then(|| Content::new(1.0, Unit::Kilogram));
+    let need = Content::from_name(line).or_else(kilogram);
+    if let Some(need) = need.map(|need| total(need, quantity)) {
         match product.content.map(|content| total(content, packs)) {
             Some(got) if got == need => {}
             Some(got) => found.push(format!("the line needs {need}, this is {got}")),
@@ -187,6 +197,7 @@ mod tests {
                 "AGUA MINERAL SARANDI S/GAS 500ML",
                 6,
             ),
+            ("banana prata kg", 2, "BANANA PRATA 1KG", 2),
         ] {
             assert_eq!(
                 check(line, quantity, product, packs),
@@ -205,6 +216,13 @@ mod tests {
                 "CAFE MELITTA 250G",
                 2,
                 "needs 1 kg, this is 0.5 kg",
+            ),
+            (
+                "banana prata kg",
+                2,
+                "BANANA PRATA 1KG",
+                1,
+                "needs 2 kg, this is 1 kg",
             ),
             (
                 "leite integral 1l",

@@ -7,7 +7,7 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
-    fs,
+    fs::{self, File},
     path::Path,
     sync::{Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -21,7 +21,7 @@ pub struct Db {
 }
 
 /// Each entry brings the database one version further. Never change an entry, only add new ones.
-const VERSIONS: [&str; 11] = [
+const VERSIONS: [&str; 12] = [
     "
     CREATE TABLE product (
         store TEXT NOT NULL,
@@ -84,6 +84,18 @@ const VERSIONS: [&str; 11] = [
     ALTER TABLE choice ADD COLUMN for_quantity INTEGER NOT NULL DEFAULT 1;
     UPDATE choice SET for_packs = packs, for_quantity = (SELECT line.quantity FROM line WHERE line.id = choice.line);
 ",
+    // Amounts are in thousandths, as in the carts.
+    "
+    CREATE TABLE placed (
+        store TEXT NOT NULL,
+        sku TEXT NOT NULL,
+        name TEXT NOT NULL,
+        before INTEGER NOT NULL,
+        amount INTEGER NOT NULL,
+        lines TEXT NOT NULL,
+        PRIMARY KEY (store, sku)
+    ) WITHOUT ROWID;
+",
 ];
 
 impl From<rusqlite::Error> for Error {
@@ -117,6 +129,9 @@ impl Db {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
+        // SQLite does not wait for another command that switches a new database to WAL at the same moment.
+        let lock = File::create(path.with_extension("lock"))?;
+        lock.lock()?;
         Db::prepare(Connection::open(path)?)
     }
 
@@ -132,16 +147,17 @@ impl Db {
         connection.pragma_update(None, "foreign_keys", true)?;
         let change =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let version: usize = change.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version > VERSIONS.len() {
+        let version: u32 = change.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let latest = VERSIONS.len() as u32;
+        if version > latest {
             return Err(Error::input(
                 "a newer version of groceries wrote the database. Update groceries",
             ));
         }
-        for step in &VERSIONS[version..] {
+        for step in &VERSIONS[version as usize..] {
             change.execute_batch(step)?;
         }
-        change.pragma_update(None, "user_version", VERSIONS.len())?;
+        change.pragma_update(None, "user_version", latest)?;
         change.commit()?;
         Ok(Db {
             connection: Mutex::new(connection),
@@ -257,6 +273,7 @@ impl Db {
             if product.store.is_live() && product.read_at < oldest {
                 (product.price, product.list_price, product.club_price) = (None, None, None);
                 product.club_limit = None;
+                product.steps.clear();
             }
             // A newer version can read more sizes. These two stores also give the size apart from the name.
             let has_size = matches!(product.store, StoreId::Treichel | StoreId::StokCenter);
@@ -266,6 +283,14 @@ impl Db {
             products.push(product);
         }
         Ok(products)
+    }
+
+    pub fn count_products(&self, store: StoreId) -> Result<u32> {
+        Ok(self.lock().query_row(
+            "SELECT count(*) FROM product WHERE store = ?",
+            [store.slug()],
+            |row| row.get(0),
+        )?)
     }
 
     /// The time since the last download, or None when there is no catalogue.

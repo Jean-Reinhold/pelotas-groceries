@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The agent</title>
+<style>
+  body { margin: 0; height: 100vh; overflow: hidden; background: #16181d; color: #ececee; font: 16px/1.5 ui-monospace, Menlo, "DejaVu Sans Mono", monospace; }
+  main { padding: 28px 44px 36px; }
+  main > * { margin: 0 0 14px; }
+  .you { padding: 12px 18px; border-left: 4px solid #ffd60a; background: #23262e; white-space: pre-wrap; }
+  .say { max-width: 104ch; white-space: pre-wrap; }
+  .run { color: #ffd60a; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .run::before { content: "$ "; color: #8d919c; }
+  pre { color: #a9adb8; font: 14px/1.45 ui-monospace, Menlo, "DejaVu Sans Mono", monospace; overflow: hidden; text-overflow: ellipsis; }
+  pre.failed { color: #ff9b93; }
+</style>
+</head>
+<body>
+<main></main>
+<script>
+  /** Adds one event at the end, and scrolls there. A long output shows its start and says how much is missing. */
+  function add(kind, text) {
+    const lines = text.trimEnd().split('\n'), most = 15
+    const isLong = kind.startsWith('output') && lines.length > most + 1
+    const node = document.createElement(kind.startsWith('output') ? 'pre' : 'div')
+    node.className = kind === 'output failed' ? 'failed' : kind
+    node.textContent = isLong ? [...lines.slice(0, most), `… ${lines.length - most} more lines`].join('\n') : lines.join('\n')
+    document.querySelector('main').append(node)
+    document.scrollingElement.scrollTop = document.scrollingElement.scrollHeight
+  }
+</script>
+</body>
+</html>

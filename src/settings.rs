@@ -1,6 +1,7 @@
 //! What the tool knows about the user: the delivery address area, the club memberships, and the fees.
 
 use crate::{
+    carts::Area,
     db::{Db, from_json, now, to_json},
     error::{Error, Result},
     optimize::Delivery,
@@ -58,6 +59,13 @@ impl Db {
         self.set_setting("neighbourhood", name.trim())
     }
 
+    pub fn area(&self) -> Result<Area> {
+        Ok(Area {
+            cep: self.cep()?,
+            neighbourhood: self.neighbourhood()?,
+        })
+    }
+
     /// The stores whose loyalty club the user is a member of.
     pub fn clubs(&self) -> Result<BTreeSet<StoreId>> {
         self.setting("clubs")?
@@ -91,10 +99,14 @@ impl Db {
         Ok(())
     }
 
-    /// When the order of each store arrives at the latest, as local time: "2026-12-31T12:00".
+    /// When the order of each store arrives at the latest, in the time of Pelotas: "2026-12-31T12:00".
+    /// Leaves out the times that are over, because they say nothing about the next order.
     pub fn arrivals(&self) -> Result<BTreeMap<StoreId, String>> {
         let db = self.lock();
-        let mut statement = db.prepare("SELECT store, until FROM arrival")?;
+        // Pelotas is three hours behind UTC all year.
+        let mut statement = db.prepare(
+            "SELECT store, until FROM arrival WHERE until > strftime('%Y-%m-%dT%H:%M', 'now', '-3 hours')",
+        )?;
         let mut rows = statement.query([])?;
         let mut arrivals = BTreeMap::new();
         while let Some(row) = rows.next()? {
@@ -170,8 +182,7 @@ mod tests {
         let fee = Delivery {
             fee: Money(990),
             minimum: Money(20000),
-            free_from: None,
-            assumed: false,
+            ..Delivery::default()
         };
         db.set_delivery(StoreId::Treichel, &fee).unwrap();
         assert_eq!(db.deliveries().unwrap(), [(StoreId::Treichel, fee)].into());
@@ -200,16 +211,16 @@ mod tests {
         ] {
             assert!(db.set_arrival(StoreId::Treichel, wrong).is_err(), "{wrong}");
         }
-        db.set_arrival(StoreId::Treichel, "2026-12-31T12:00")
-            .unwrap();
-        assert_eq!(
-            db.arrivals().unwrap()[&StoreId::Treichel],
-            "2026-12-31T12:00"
-        );
+        let time = "2099-12-31T12:00";
+        db.set_arrival(StoreId::Treichel, time).unwrap();
+        assert_eq!(db.arrivals().unwrap()[&StoreId::Treichel], time);
         db.set_arrival(StoreId::Treichel, "").unwrap();
         assert!(db.arrivals().unwrap().is_empty());
-        db.set_arrival(StoreId::Treichel, "2026-12-31T12:00")
+        // Yesterday's window does not help today.
+        db.set_arrival(StoreId::Treichel, "2026-12-30T12:00")
             .unwrap();
+        assert!(db.arrivals().unwrap().is_empty());
+        db.set_arrival(StoreId::Treichel, time).unwrap();
         db.set_cep("96010-300").unwrap();
         assert!(db.arrivals().unwrap().is_empty());
     }

@@ -39,13 +39,14 @@ pub fn not_sold(known: &Product) -> Product {
         list_price: None,
         club_price: None,
         club_limit: None,
+        steps: Vec::new(),
         ..known.clone()
     }
 }
 
 /// Reads every chosen product of a store again and saves it. Returns the products whose price changed.
 /// After an error, the products that it read before the error are up to date.
-pub fn refresh(db: &Db, store: StoreId, source: &mut dyn SingleSource) -> Result<Vec<Change>> {
+pub fn refresh(db: &Db, store: StoreId, source: &dyn SingleSource) -> Result<Vec<Change>> {
     let mut changes = Vec::new();
     for known in chosen(db, store)? {
         let mut product = source.read(&known)?.unwrap_or_else(|| not_sold(&known));
@@ -65,13 +66,14 @@ pub fn refresh(db: &Db, store: StoreId, source: &mut dyn SingleSource) -> Result
 mod tests {
     use super::*;
     use crate::error::Error;
+    use std::cell::Cell;
 
     /// Sells the products in the list. Fails for a product that is called "broken".
-    struct Store(Vec<(&'static str, i64)>, u32);
+    struct Store(Vec<(&'static str, i64)>, Cell<u32>);
 
     impl SingleSource for Store {
-        fn read(&mut self, known: &Product) -> Result<Option<Product>> {
-            self.1 += 1;
+        fn read(&self, known: &Product) -> Result<Option<Product>> {
+            self.1.set(self.1.get() + 1);
             if known.name == "broken" {
                 return Err(Error::data("no answer"));
             }
@@ -99,15 +101,15 @@ mod tests {
                 .unwrap();
             db.choose(line, StoreId::Peruzzo, None, 1, None).unwrap();
         }
-        let mut store = Store(vec![("1", 450), ("2", 500)], 0);
-        let changes = refresh(&db, StoreId::Nicolini, &mut store).unwrap();
+        let store = Store(vec![("1", 450), ("2", 500)], Cell::new(0));
+        let changes = refresh(&db, StoreId::Nicolini, &store).unwrap();
         let change = |name: &str, now| Change {
             name: name.into(),
             before: Some(Money(500)),
             now,
         };
         assert_eq!(changes, [change("1", Some(Money(450))), change("3", None)]);
-        assert_eq!(store.1, 3);
+        assert_eq!(store.1.get(), 3);
 
         let lines = db.lines().unwrap();
         let prices: Vec<_> = lines
@@ -147,7 +149,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(refresh(&db, StoreId::Nicolini, &mut Store(vec![], 0)).is_err());
+        assert!(refresh(&db, StoreId::Nicolini, &Store(vec![], Cell::new(0))).is_err());
         let choice = &db.lines().unwrap()[0].choices[&StoreId::Nicolini];
         assert_eq!(choice.product.as_ref().unwrap().price, Some(Money(500)));
     }

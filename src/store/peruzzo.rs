@@ -8,14 +8,12 @@ use crate::{
     http::Http,
     money::Money,
     product::{Product, StoreId},
-    size::{Content, Unit},
+    size::{Content, Unit, whole_units},
 };
 use regex::Regex;
 use serde::Deserialize;
 use std::{collections::BTreeSet, sync::LazyLock};
 
-/// Asks the store for a new access token, as its own page does. The access token lasts a day, and the sign-in a month.
-pub const RENEW: &str = "fetch('/api/new-web/session/refresh', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}).then(answer => answer.ok)";
 const HOST: &str = "https://www.compreperuzzo.com.br";
 
 pub struct Peruzzo<H> {
@@ -56,7 +54,7 @@ impl Item {
         let per_unit = weight.unwrap_or(1.0);
         let units = self
             .stock
-            .map_or(f64::MAX, |stock| stock / per_unit)
+            .map_or(f64::MAX, |stock| whole_units(stock, per_unit))
             .min(self.limit_sale_cart.unwrap_or(f64::MAX));
         if units < 1.0 || self.price <= 0.0 {
             return None;
@@ -87,7 +85,7 @@ impl Item {
             },
             list_price: sale.filter(|_| !club).map(|_| full),
             club_price: sale.filter(|_| club),
-            club_limit: limit.map(|limit| (limit / per_unit + 0.0001) as u32),
+            club_limit: limit.map(|limit| whole_units(limit, per_unit) as u32),
             by_weight: weight.is_some(),
             content: weight
                 .map(|w| Content::new(w, Unit::Kilogram))
@@ -175,7 +173,7 @@ impl<H: Http> CatalogSource for Peruzzo<H> {
 }
 
 impl<H: Http> SingleSource for Peruzzo<H> {
-    fn read(&mut self, known: &Product) -> Result<Option<Product>> {
+    fn read(&self, known: &Product) -> Result<Option<Product>> {
         let page = match self.http.read(&known.url) {
             Ok(page) => page.body,
             Err(Error::Status { status: 404, .. }) => return Ok(None),

@@ -12,7 +12,6 @@ use std::{
     io::{ErrorKind, Write},
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
-    sync::Mutex,
 };
 
 /// The cookies of one store that hold the sign-in.
@@ -20,16 +19,24 @@ pub type Cookies = BTreeMap<String, String>;
 
 pub struct Sessions {
     file: PathBuf,
-    /// One change at a time. A change reads the whole file and writes it again.
-    change: Mutex<()>,
 }
 
 impl Sessions {
     pub fn new(file: PathBuf) -> Sessions {
-        Sessions {
-            file,
-            change: Mutex::new(()),
-        }
+        Sessions { file }
+    }
+
+    /// Waits until no other thread and no other command has this lock. It ends when the file goes out of scope.
+    fn lock(&self, name: &str) -> Result<File> {
+        let lock = File::create(self.file.with_extension(name))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    /// The turn to renew the sign-in of an account. A store takes each refresh token only once, so whoever waited here
+    /// has to read the sign-in again.
+    pub fn renewal(&self, account: &str) -> Result<File> {
+        self.lock(&format!("{account}.lock"))
     }
 
     fn all(&self) -> Result<BTreeMap<String, Cookies>> {
@@ -52,7 +59,8 @@ impl Sessions {
     }
 
     pub fn save(&self, account: &str, cookies: &Cookies) -> Result<()> {
-        let _change = self.change.lock().unwrap_or_else(|e| e.into_inner());
+        // A change reads the whole file and writes it again.
+        let _change = self.lock("lock")?;
         let mut all = self.all()?;
         all.insert(account.to_string(), cookies.clone());
         let text = serde_json::to_string(&all).map_err(|e| Error::data(e.to_string()))?;
@@ -69,6 +77,17 @@ impl Sessions {
             .write_all(text.as_bytes())?;
         Ok(fs::rename(&new, &self.file)?)
     }
+}
+
+/// Reads the text of a `Cookie` header, with or without its name: "at=1; rt=2".
+pub fn parse(text: &str) -> Cookies {
+    let text = text.trim();
+    let start = text.get(..7).filter(|s| s.eq_ignore_ascii_case("cookie:"));
+    text[start.map_or(0, str::len)..]
+        .split(';')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+        .collect()
 }
 
 /// The value of the `Cookie` header.
@@ -127,24 +146,26 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// Sign-ins in a new file that disappears after the test.
+    /// Sign-ins in a new folder that disappears after the test.
     pub struct Temporary(pub Sessions);
 
     impl Temporary {
         pub fn create() -> Temporary {
             static NEXT: AtomicU32 = AtomicU32::new(0);
             let name = format!(
-                "groceries-sessions-{}-{}.json",
+                "groceries-sessions-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
-            Temporary(Sessions::new(std::env::temp_dir().join(name)))
+            let folder = std::env::temp_dir().join(name);
+            fs::create_dir_all(&folder).unwrap();
+            Temporary(Sessions::new(folder.join("sessions.json")))
         }
     }
 
     impl Drop for Temporary {
         fn drop(&mut self) {
-            let _ = fs::remove_file(&self.0.file);
+            let _ = fs::remove_dir_all(self.0.file.parent().unwrap());
         }
     }
 
@@ -186,6 +207,19 @@ pub(crate) mod tests {
         };
         renew(&mut known, &response);
         assert_eq!(header(&known), "refresh=same; token=new==");
+    }
+
+    #[test]
+    fn reads_the_text_of_a_cookie_header() {
+        let expected = cookies(&[("at", "e30="), ("cart", "__ofid=0a")]);
+        for text in [
+            "at=e30=; cart=__ofid=0a",
+            "Cookie: at=e30=;cart=__ofid=0a\n",
+            "cookie:at=e30= ; cart = __ofid=0a; flag",
+        ] {
+            assert_eq!(parse(text), expected, "{text}");
+        }
+        assert_eq!(parse(" ã é "), Cookies::new());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::{
     error::{Error, Result},
     http::{Http, Request},
     money::Money,
-    product::{Product, StoreId, valid_ean},
+    product::{Product, Step, StoreId, valid_ean},
     session::{Cookies, decode},
     size::{Content, Unit},
 };
@@ -23,12 +23,6 @@ pub const API: &str =
 const IMAGES: &str = "https://produto-assets-vipcommerce-com-br.br-se1.magaluobjects.com/250x250";
 /// The delivery addresses of the customer. The cart needs only the ID of one.
 pub const ADDRESSES: &str = "https://services.vipcommerce.com.br/api-admin/v1/org/130/filial/1/loja/clientes/enderecos/getEnderecosEntrega";
-/// JavaScript that gives true only when a customer is signed in. The store refuses this request from a visitor.
-pub const SIGNED_IN: &str = r"location.host === 'www.stokonline.com.br' && /cliente-token=/.test(document.cookie) &&
-    fetch('https://services.vipcommerce.com.br/api-admin/v1/org/130/filial/1/loja/clientes/enderecos/getEnderecosEntrega', {headers: {
-        authorization: 'Bearer ' + (document.cookie.match(/cliente-token=[^;]*?(eyJ[\w-]+\.[\w-]+\.[\w-]+)/)?.[1] ?? ''),
-        'sessao-id': decodeURIComponent(document.cookie.match(/sessao-id=([^;]*)/)?.[1] ?? ''),
-        domainkey: 'stokonline.com.br', organizationid: '130'}}).then(answer => answer.ok)";
 
 static TOKEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"eyJ[\w-]+\.[\w-]+\.[\w-]+").expect("the pattern is valid"));
@@ -58,12 +52,17 @@ impl Visit {
         })
     }
 
-    /// Sends one request. CHANGE makes it a write.
-    pub fn ask(&self, http: &impl Http, url: &str, change: Option<Value>) -> Result<Value> {
+    pub fn ask(
+        &self,
+        http: &impl Http,
+        method: &'static str,
+        url: &str,
+        json: Option<Value>,
+    ) -> Result<Value> {
         carts::ask(
             http,
             &Request {
-                method: if change.is_some() { "POST" } else { "GET" },
+                method,
                 url,
                 headers: &[
                     ("authorization", &self.bearer),
@@ -71,7 +70,7 @@ impl Visit {
                     ("domainkey", "stokonline.com.br"),
                     ("organizationid", "130"),
                 ],
-                json: change.map(|change| change.to_string()),
+                json: json.map(|json| json.to_string()),
             },
         )
     }
@@ -102,10 +101,18 @@ struct Offer {
     preco_oferta: Option<String>,
     quantidade_minima: Option<u32>,
     quantidade_maxima: Option<u32>,
+    faixas_precos: Option<Vec<Range>>,
+}
+
+/// The price from a number of units on.
+#[derive(Deserialize)]
+struct Range {
+    quantidade: u32,
+    valor: String,
 }
 
 impl Item {
-    /// Returns None when the store cannot sell the product now. Offers that need several units do not count.
+    /// Returns None when the store cannot sell the product now.
     fn product(self, category: Option<&str>) -> Option<Product> {
         let money = |text: Option<&str>| {
             let price = text?.parse::<f64>().ok().filter(|price| *price > 0.0)?;
@@ -120,20 +127,28 @@ impl Item {
             .as_ref()
             .and_then(|offer| money(offer.preco_antigo.as_deref()));
         let normal = old.or(money(Some(&self.preco)))?;
-        let offer = self.oferta.as_ref().filter(|offer| {
-            matches!(offer.tipo_oferta_id, 1 | 7)
-                && offer.quantidade_minima.is_none_or(|min| min <= 1)
-        });
+        let offer = (self.oferta.as_ref()).filter(|offer| matches!(offer.tipo_oferta_id, 1 | 7));
         let lower = offer
             .and_then(|offer| money(offer.preco_oferta.as_deref()))
             .filter(|price| *price < normal);
+        let first = offer.and_then(|offer| offer.quantidade_minima).unwrap_or(1);
         // The store writes 10000 for no limit.
         let limit = offer
             .and_then(|offer| offer.quantidade_maxima)
             .filter(|limit| *limit < 10_000);
         let is_club = offer.is_some_and(|offer| offer.nome.to_lowercase().contains("clube"));
-        let sale = lower.filter(|_| !is_club);
-        let club = lower.filter(|_| is_club);
+        let sale = lower.filter(|_| !is_club && first <= 1);
+        let club = lower.filter(|_| is_club && first <= 1);
+        let ranges = offer.and_then(|offer| offer.faixas_precos.as_deref());
+        let steps = ranges
+            .into_iter()
+            .flatten()
+            .filter_map(|range| Some((range.quantidade, money(Some(&range.valor))?)))
+            .chain(lower.filter(|_| !is_club).map(|price| (first, price)))
+            .filter(|(from, price)| *from > 1 && *price < sale.unwrap_or(normal))
+            .map(|(from, price)| Step { from, price });
+        let mut steps: Vec<Step> = steps.collect();
+        steps.sort_by_key(|step| step.from);
         let url = format!("{HOST}/produto/{}/{}", self.produto_id, self.link);
         let base = Product::new(
             StoreId::StokCenter,
@@ -156,6 +171,7 @@ impl Item {
             price: Some(sale.unwrap_or(normal)),
             list_price: sale.map(|_| normal),
             club_price: club,
+            steps,
             content: weight
                 .filter(|_| by_kilogram)
                 .map(|weight| Content::new(weight, Unit::Kilogram))
@@ -180,7 +196,7 @@ impl<H: Http> Stok<H> {
                 "Stok Center shows its prices after a sign-in. Run: groceries login stok-center",
             )
         })?;
-        visit.ask(&self.http, &format!("{API}{path}"), None)
+        visit.ask(&self.http, "GET", &format!("{API}{path}"), None)
     }
 }
 
@@ -223,7 +239,7 @@ fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
 }
 
 impl<H: Http> SingleSource for Stok<H> {
-    fn read(&mut self, known: &Product) -> Result<Option<Product>> {
+    fn read(&self, known: &Product) -> Result<Option<Product>> {
         let mut answer = match self.read_json(&format!("/produtos/{}/detalhes", known.sku)) {
             Ok(answer) => answer,
             Err(Error::Status { status: 404, .. }) => return Ok(None),
@@ -283,13 +299,29 @@ mod tests {
             prices(&offer("Desconto 2 Un", 7, 1, 100)),
             (1299, Some(1459), None, Some(100))
         );
-        // From 3 units, or as a set of products.
+        // A lower price only from 3 units, or for a set of products.
         for other in [
             offer("Mais por menos", 1, 3, 10000),
             offer("CLIQUE P/ COMBO", 4, 1, 1),
         ] {
             assert_eq!(prices(&other), (1459, None, None, Some(385)), "{other}");
         }
+    }
+
+    #[test]
+    fn reads_the_prices_for_several_units() {
+        let steps = |offer: &str| -> Vec<(u32, i64)> {
+            let steps = read(offer, "UN", 1.0).steps;
+            steps.iter().map(|step| (step.from, step.price.0)).collect()
+        };
+        assert_eq!(steps("null"), []);
+        assert_eq!(steps(&offer("Oferta", 1, 1, 10000)), []);
+        assert_eq!(steps(&offer("Mais por menos", 1, 3, 10000)), [(3, 1299)]);
+        // The store lists the ranges in any order. One that is not cheaper than a single unit is no offer.
+        let ranges = r#""faixas_precos":[{"quantidade":4,"valor":"10.99"},{"quantidade":2,"valor":"11.99"},{"quantidade":6,"valor":"12.99"}]}"#;
+        let several = offer("Desconto 2 Un", 7, 1, 100).replace('}', &format!(",{ranges}"));
+        assert_eq!(steps(&several), [(2, 1199), (4, 1099)]);
+        assert_eq!(steps(&offer("CLIQUE P/ COMBO", 4, 3, 1)), []);
     }
 
     #[test]

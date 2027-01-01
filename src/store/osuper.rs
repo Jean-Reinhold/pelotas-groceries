@@ -1,4 +1,5 @@
-//! Supermercado Guanabara. The shop runs on Osuper and has two branches in Pelotas: Dom Pedro and D. Almeida.
+//! The shops on Osuper: Supermercado Guanabara with the branches Dom Pedro and D. Almeida, and GB Mix, the wholesale
+//! store of the same group.
 //!
 //! The public sitemap lists every product, but no prices. The service behind the pages gives the price of a product by its ID.
 
@@ -9,18 +10,58 @@ use crate::{
     http::{Http, Request},
     money::Money,
     product::{Product, StoreId, valid_ean},
-    size::{Content, Unit},
+    size::{Content, Unit, whole_units},
 };
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-const HOST: &str = "https://smguanabaraonline.com.br";
+/// One branch of a shop on Osuper.
+#[derive(Debug)]
+pub struct Shop {
+    pub store: StoreId,
+    /// The name in the file with the sign-ins. Branches of one shop share the account.
+    pub account: &'static str,
+    pub host: &'static str,
+    service: &'static str,
+    /// What Osuper calls the store.
+    pub id: &'static str,
+    /// The group of customers that gets the club prices.
+    club: &'static str,
+    /// What the user has to choose on the website to see the cart.
+    pub branch: &'static str,
+}
 
-pub struct Guanabara<H> {
+const GUANABARA: Shop = Shop {
+    store: StoreId::GuanabaraDomPedro,
+    account: "guanabara",
+    host: "https://smguanabaraonline.com.br",
+    service: "https://api.smguanabaraonline.com.br/storefront/graphql",
+    id: "229",
+    club: "457",
+    branch: "Dom Pedro",
+};
+pub static DOM_PEDRO: Shop = GUANABARA;
+pub static D_ALMEIDA: Shop = Shop {
+    store: StoreId::GuanabaraDAlmeida,
+    id: "1392",
+    branch: "D. Almeida",
+    ..GUANABARA
+};
+pub static GB_MIX: Shop = Shop {
+    store: StoreId::GbMix,
+    account: "gb-mix",
+    host: "https://gbmixonline.com.br",
+    service: "https://api.gbmixonline.com.br/storefront/graphql",
+    id: "1400",
+    club: "686",
+    branch: "Quartier",
+};
+
+pub struct Osuper<H> {
     pub http: H,
-    pub branch: StoreId,
+    pub shop: &'static Shop,
 }
 
 static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
@@ -47,27 +88,36 @@ fn parse_sitemap(xml: &str, branch: StoreId) -> Vec<Product> {
         .collect()
 }
 
-impl<H: Http> CatalogSource for Guanabara<H> {
+impl<H: Http> CatalogSource for Osuper<H> {
     fn catalog(&self, _: Progress) -> Result<Vec<Product>> {
         let products = parse_sitemap(
-            &self.http.read(&format!("{HOST}/sitemap.xml"))?.body,
-            self.branch,
+            &self
+                .http
+                .read(&format!("{}/sitemap.xml", self.shop.host))?
+                .body,
+            self.shop.store,
         );
         if products.is_empty() {
-            return Err(Error::data(
-                "the Guanabara sitemap has no products that this tool can read",
-            ));
+            return Err(Error::data(format!(
+                "the sitemap of {} has no products that this tool can read",
+                self.shop.store
+            )));
         }
         Ok(products)
     }
 }
 
-const SERVICE: &str = "https://api.smguanabaraonline.com.br/storefront/graphql";
 /// The service has an error for every request without this header.
 const VERSION: (&str, &str) = ("Versioning", "Apollo Client Frontend Production SP72");
 
 /// Sends one query. TOKEN is the sign-in of a customer. The answer can have errors beside the data.
-pub fn ask(http: &impl Http, token: Option<&str>, query: &str, variables: Value) -> Result<Value> {
+pub fn ask(
+    http: &impl Http,
+    shop: &Shop,
+    token: Option<&str>,
+    query: &str,
+    variables: Value,
+) -> Result<Value> {
     let customer = token.map(|token| format!("Bearer {token}"));
     let mut headers = vec![VERSION];
     headers.extend(customer.as_deref().map(|text| ("Authorization", text)));
@@ -76,7 +126,7 @@ pub fn ask(http: &impl Http, token: Option<&str>, query: &str, variables: Value)
         &Request {
             headers: &headers,
             ..Request::post(
-                SERVICE,
+                shop.service,
                 json!({"query": query, "variables": variables}).to_string(),
             )
         },
@@ -134,19 +184,16 @@ struct Promotion {
     persona_id: Option<String>,
 }
 
-/// The group "Clube". The shop gives its offers to every customer online.
-const CLUB: &str = "457";
-
 impl Offer {
     /// The price of one unit. None for an offer that needs several units, such as "3 for 2", or another group.
-    fn price(&self) -> Option<f64> {
+    fn price(&self, club: &str) -> Option<f64> {
         let simple = self.min_quantity.is_none_or(|min| min <= 1.0)
             && self.promotion.as_ref().is_some_and(|promotion| {
                 promotion.r#type.as_deref() == Some("REGULAR")
                     && promotion
                         .persona_id
                         .as_deref()
-                        .is_none_or(|group| group == CLUB)
+                        .is_none_or(|group| group == club)
             });
         self.promotion_price.filter(|price| simple && *price > 0.0)
     }
@@ -171,7 +218,7 @@ struct Quantity {
 
 impl Hit {
     /// Returns None when the branch cannot sell one unit.
-    fn product(self, branch: StoreId) -> Option<Product> {
+    fn product(self, shop: &Shop) -> Option<Product> {
         let (pricing, quantity) = (self.pricing?, self.quantity?);
         // The shop quotes weighed goods per kilogram. One unit in the cart is the smallest weight.
         let weighed = self.sale_unit.as_deref() == Some("KG");
@@ -179,11 +226,8 @@ impl Hit {
             .min
             .filter(|min| weighed && *min > 0.0)
             .unwrap_or(1.0);
-        let units = quantity
-            .in_stock
-            .unwrap_or(0.0)
-            .min(quantity.max.unwrap_or(f64::MAX))
-            / unit;
+        let stock = quantity.in_stock.unwrap_or(0.0);
+        let units = whole_units(stock.min(quantity.max.unwrap_or(f64::MAX)), unit);
         if units < 1.0 || pricing.price <= 0.0 {
             return None;
         }
@@ -193,15 +237,15 @@ impl Hit {
         let normal = Money::from_reais(sale.unwrap_or(pricing.price));
         let offer = self.selected_promotion.as_ref();
         let club = offer
-            .and_then(Offer::price)
+            .and_then(|offer| offer.price(shop.club))
             .map(Money::from_reais)
             .filter(|club| *club < normal);
         let limit = offer
             .and_then(|offer| offer.max_quantity)
             .filter(|_| club.is_some());
-        let url = format!("{HOST}/produtos/{}/{}", self.id, self.slug);
+        let url = format!("{}/produtos/{}/{}", shop.host, self.id, self.slug);
         let base = Product::new(
-            branch,
+            shop.store,
             self.id,
             self.name.split_whitespace().collect::<Vec<_>>().join(" "),
             url,
@@ -210,8 +254,8 @@ impl Hit {
             brand: self.brand.map(|brand| brand.name),
             price: Some(normal),
             club_price: club,
-            // A limit in kilograms becomes a number of units. The small number corrects 10 / 0.2.
-            club_limit: limit.map(|limit| (limit / unit + 0.0001) as u32),
+            // A limit in kilograms becomes a number of units.
+            club_limit: limit.map(|limit| whole_units(limit, unit) as u32),
             list_price: sale.map(|_| Money::from_reais(pricing.price)),
             by_weight: weighed,
             content: if weighed {
@@ -226,14 +270,7 @@ impl Hit {
     }
 }
 
-pub fn shop_id(branch: StoreId) -> &'static str {
-    match branch {
-        StoreId::GuanabaraDAlmeida => "1392",
-        _ => "229",
-    }
-}
-
-impl<H: Http> Guanabara<H> {
+impl<H: Http> Osuper<H> {
     /// Reads the present state of these products. Leaves out the ones that the branch does not sell now.
     pub fn prices(&self, skus: &[&str]) -> Result<Vec<Product>> {
         let mut products = Vec::new();
@@ -245,31 +282,34 @@ impl<H: Http> Guanabara<H> {
             let query = format!(
                 "query Prices($storeId: ID!{names}) {{ publicViewer(storeId: $storeId) {{ id {wanted} }} }}"
             );
-            let mut variables = json!({"storeId": shop_id(self.branch)});
+            let mut variables = json!({"storeId": self.shop.id});
             for (i, sku) in skus.iter().enumerate() {
                 variables[format!("p{i}")] = json!(sku);
             }
-            let mut answer = ask(&self.http, None, &query, variables)?;
+            let mut answer = ask(&self.http, self.shop, None, &query, variables)?;
             let viewer = answer["data"]["publicViewer"].take();
             if viewer.is_null() {
                 let reason = answer["errors"][0]["message"].as_str();
                 return Err(Error::data(format!(
-                    "Guanabara gave no prices: {}",
+                    "{} gave no prices: {}",
+                    self.shop.store,
                     reason.unwrap_or("no reason")
                 )));
             }
             for i in 0..skus.len() {
                 let hit: Option<Hit> = serde_json::from_value(viewer[format!("p{i}")].clone())
-                    .map_err(|e| Error::data(format!("cannot read a Guanabara product: {e}")))?;
-                products.extend(hit.and_then(|hit| hit.product(self.branch)));
+                    .map_err(|e| {
+                        Error::data(format!("cannot read a product of {}: {e}", self.shop.store))
+                    })?;
+                products.extend(hit.and_then(|hit| hit.product(self.shop)));
             }
         }
         Ok(products)
     }
 }
 
-impl<H: Http> SingleSource for Guanabara<H> {
-    fn read(&mut self, known: &Product) -> Result<Option<Product>> {
+impl<H: Http> SingleSource for Osuper<H> {
+    fn read(&self, known: &Product) -> Result<Option<Product>> {
         Ok(self.prices(&[&known.sku])?.pop())
     }
 }
@@ -313,8 +353,8 @@ mod tests {
 
     #[test]
     fn reads_the_prices_of_several_products() {
-        struct Shop(String);
-        impl Http for Shop {
+        struct Answer(String);
+        impl Http for Answer {
             fn send(&self, request: &Request) -> Result<crate::http::Response> {
                 assert!(request.headers.contains(&VERSION));
                 let sent: Value = serde_json::from_str(request.json.as_ref().unwrap()).unwrap();
@@ -336,9 +376,9 @@ mod tests {
             hit("3", "UN", none, 1.0, -0.7, "null"),
             hit("4", "KG", none, 8.0, 211.4, "null"),
         );
-        let shop = |body: &str| Guanabara {
-            http: Shop(body.into()),
-            branch: StoreId::GuanabaraDomPedro,
+        let shop = |body: &str| Osuper {
+            http: Answer(body.into()),
+            shop: &DOM_PEDRO,
         };
         let skus = ["1", "2", "3", "4", "5"];
         let products = shop(&body).prices(&skus).unwrap();
@@ -368,22 +408,59 @@ mod tests {
     }
 
     #[test]
+    fn every_branch_asks_its_own_shop() {
+        struct Sent(std::sync::Mutex<Vec<(String, Value)>>);
+        impl Http for Sent {
+            fn send(&self, request: &Request) -> Result<crate::http::Response> {
+                let body: Value = serde_json::from_str(request.json.as_ref().unwrap()).unwrap();
+                let store = body["variables"]["storeId"].clone();
+                self.0.lock().unwrap().push((request.host(), store));
+                Ok(crate::http::Response {
+                    status: 200,
+                    headers: vec![],
+                    body: r#"{"data":{"publicViewer":{"id":"x","p0":null}}}"#.into(),
+                })
+            }
+        }
+        let asked = [&DOM_PEDRO, &D_ALMEIDA, &GB_MIX].map(|shop| {
+            let osuper = Osuper {
+                http: Sent(Default::default()),
+                shop,
+            };
+            assert_eq!(osuper.prices(&["1"]).unwrap(), []);
+            osuper.http.0.into_inner().unwrap().remove(0)
+        });
+        let guanabara = "api.smguanabaraonline.com.br".to_string();
+        assert_eq!(
+            asked,
+            [
+                (guanabara.clone(), json!("229")),
+                (guanabara, json!("1392")),
+                ("api.gbmixonline.com.br".into(), json!("1400"))
+            ]
+        );
+    }
+
+    #[test]
     fn reads_the_club_price_and_its_limit() {
-        let read = |unit: &str, min: f64, offer: &str| {
+        let at = |shop: &Shop, unit: &str, min: f64, offer: &str| {
             let price = r#""price":9.98,"promotion":true,"promotionalPrice":7.99"#;
             let hit: Hit = serde_json::from_str(&hit("1", unit, price, min, 900.0, offer)).unwrap();
-            let product = hit.product(StoreId::GuanabaraDAlmeida).unwrap();
+            let product = hit.product(shop).unwrap();
             (
                 product.price.unwrap().0,
                 product.club_price.map(|price| price.0),
                 product.club_limit,
             )
         };
+        let read = |unit: &str, min: f64, offer: &str| at(&D_ALMEIDA, unit, min, offer);
         let club = r#"{"promotionPrice":6.99,"minQuantity":null,"maxQuantity":10,"promotion":{"type":"REGULAR","personaId":"457"}}"#;
         assert_eq!(read("KG", 0.2, club), (799, Some(699), Some(50)));
         assert_eq!(read("UN", 1.0, club), (799, Some(699), Some(10)));
         let no_limit = r#"{"promotionPrice":6.99,"minQuantity":null,"maxQuantity":null,"promotion":{"type":"REGULAR","personaId":null}}"#;
         assert_eq!(read("UN", 1.0, no_limit), (799, Some(699), None));
+        // Each shop has its own club.
+        assert_eq!(at(&GB_MIX, "UN", 1.0, club), (799, None, None));
         // Offers for other customers, for several units, or without a lower price.
         for other in [
             "null",

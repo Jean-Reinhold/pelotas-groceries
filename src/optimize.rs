@@ -17,6 +17,9 @@ pub struct Delivery {
     /// Nobody read this fee. It is the highest fee of the other stores.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub assumed: bool,
+    /// The user set this fee, so a refresh does not replace it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_user: bool,
 }
 
 impl Delivery {
@@ -43,30 +46,46 @@ const LIMIT: usize = 200_000;
 /// A quick search with few states gives a first plan. The exact search then drops every state that
 /// cannot become cheaper than that plan.
 ///
-/// None means that these stores do not accept any split of the cart.
-pub fn cheapest(cart: &[Costs], stores: &[Delivery], chosen: &[usize]) -> Option<Plan> {
-    let quick = search(cart, stores, chosen, 64, None);
-    let best = search(
-        cart,
-        stores,
-        chosen,
-        LIMIT,
-        quick.as_ref().map(|plan| plan.total),
-    );
-    best.or(quick)
+/// With BELOW, only a plan that costs less counts. None means that there is no such plan, or that these stores do not
+/// accept any split of the cart.
+pub fn cheapest(
+    cart: &[Costs],
+    stores: &[Delivery],
+    chosen: &[usize],
+    below: Option<Money>,
+) -> Option<Plan> {
+    let (quick, _) = search(cart, stores, chosen, 64, below);
+    let below = quick.as_ref().map(|plan| plan.total).or(below);
+    let (best, is_complete) = search(cart, stores, chosen, LIMIT, below);
+    best.or(quick).map(|plan| Plan {
+        proven: is_complete,
+        ..plan
+    })
 }
 
-/// Finds the cheapest plan for each set of stores: every store alone and every combination.
+/// Finds the cheapest plan for every store alone, and for every combination that costs less than each part of it that
+/// has the same lines. Nobody needs the other combinations: one more order never makes the others arrive earlier.
 /// Plans with fewer missing lines come first, then the cheaper ones.
 pub fn compare(cart: &[Costs], stores: &[Delivery]) -> Vec<Plan> {
-    let mut plans: Vec<Plan> = (1u32..1 << stores.len())
-        .filter_map(|set| {
-            let chosen: Vec<usize> = (0..stores.len())
-                .filter(|store| set >> store & 1 == 1)
-                .collect();
-            cheapest(cart, stores, &chosen)
-        })
-        .collect();
+    let mut plans = Vec::new();
+    // For each set of stores: how many lines it has, and the lowest total of the set and of these parts.
+    let mut known: Vec<(usize, Option<Money>)> = vec![(0, None); 1 << stores.len()];
+    // The number of a part is smaller than the number of the set, so the parts come first.
+    for set in 1..known.len() {
+        let chosen: Vec<usize> = (0..stores.len())
+            .filter(|store| set >> store & 1 == 1)
+            .collect();
+        let has = |costs: &&Costs| chosen.iter().any(|store| costs[*store].is_some());
+        let lines = cart.iter().filter(has).count();
+        let parts = chosen.iter().map(|store| known[set ^ (1 << store)]);
+        let below = parts
+            .filter(|part| part.0 == lines)
+            .filter_map(|part| part.1)
+            .min();
+        let plan = cheapest(cart, stores, &chosen, below);
+        known[set] = (lines, plan.as_ref().map(|plan| plan.total).or(below));
+        plans.extend(plan);
+    }
     plans.sort_by_key(|plan| (plan.missing.len(), plan.total, plan.orders.len()));
     plans
 }
@@ -79,13 +98,14 @@ struct State {
     store: usize,
 }
 
+/// Returns the cheapest plan that it finds, and whether it looked at every state that can cost less than BELOW.
 fn search(
     cart: &[Costs],
     stores: &[Delivery],
     chosen: &[usize],
     limit: usize,
-    known: Option<Money>,
-) -> Option<Plan> {
+    below: Option<Money>,
+) -> (Option<Plan>, bool) {
     // At least one centavo, so that an amount of zero always means "no order".
     let caps: Vec<i64> = chosen
         .iter()
@@ -112,18 +132,22 @@ fn search(
         prices.sort_unstable();
         std::cmp::Reverse(prices.get(1).map_or(i64::MAX, |second| second - prices[0]))
     });
+    let below = below.map_or(i64::MAX, |below| below.0);
+    // What the lines after the present one cost at least in total, and what they can add to the order of each store.
     let mut rest: i64 = lines
         .iter()
         .filter_map(|line| options(*line).map(|(_, cost)| cost).min())
         .sum();
-    let fees: i64 = chosen
+    let mut reach: Vec<i64> = vec![0; chosen.len()];
+    for (store, cost) in lines.iter().flat_map(|line| options(*line)) {
+        reach[store] += cost;
+    }
+    let mut most: i64 = lines
         .iter()
-        .filter(|s| stores[**s].free_from.is_none())
-        .map(|s| stores[*s].fee.0)
+        .filter_map(|line| options(*line).map(|(_, cost)| cost).max())
         .sum();
-    let highest = known.map_or(i64::MAX, |known| known.0 - fees);
 
-    let mut proven = true;
+    let mut is_complete = true;
     let mut layers = vec![vec![State {
         amounts: vec![0; chosen.len()],
         cost: 0,
@@ -132,16 +156,34 @@ fn search(
     }]];
     for line in &lines {
         rest -= options(*line).map(|(_, cost)| cost).min().unwrap_or(0);
+        most -= options(*line).map(|(_, cost)| cost).max().unwrap_or(0);
+        options(*line).for_each(|(store, cost)| reach[store] -= cost);
+        // The fees that a state cannot avoid. None means that it cannot reach every minimum order.
+        let fees = |amounts: &[i64]| -> Option<i64> {
+            let (mut fees, mut short) = (0, 0);
+            for ((amount, reach), store) in amounts.iter().zip(&reach).zip(chosen) {
+                let rule = &stores[*store];
+                let missing = (rule.minimum.0.max(1) - amount).max(0);
+                if missing > *reach {
+                    return None;
+                }
+                short += missing;
+                if rule.free_from.is_none_or(|free| amount + reach < free.0) {
+                    fees += rule.fee.0;
+                }
+            }
+            (short <= most).then_some(fees)
+        };
         let mut next: Vec<State> = Vec::new();
         let mut seen: HashMap<Vec<i64>, usize> = HashMap::new();
-        for (parent, state) in layers.last()?.iter().enumerate() {
+        for (parent, state) in layers[layers.len() - 1].iter().enumerate() {
             for (store, price) in options(*line) {
                 let cost = state.cost + price;
-                if cost + rest > highest {
-                    continue;
-                }
                 let mut amounts = state.amounts.clone();
                 amounts[store] = (amounts[store] + price).min(caps[store]);
+                if fees(&amounts).is_none_or(|fees| cost + rest + fees >= below) {
+                    continue;
+                }
                 match seen.entry(amounts) {
                     Entry::Occupied(at) => {
                         let old = &mut next[*at.get()];
@@ -162,13 +204,13 @@ fn search(
             }
         }
         if next.len() > limit {
-            proven = false;
+            is_complete = false;
             next = keep_best(next, limit, &caps);
         }
         layers.push(next);
     }
 
-    let last = layers.last()?;
+    let last = &layers[layers.len() - 1];
     let finish = |state: &State| -> Option<i64> {
         let fees = chosen.iter().zip(&state.amounts).map(|(store, amount)| {
             (*amount > 0)
@@ -178,17 +220,20 @@ fn search(
         });
         Some(state.cost + fees.sum::<Option<i64>>()?)
     };
-    let (mut at, _) = last
+    let totals = last
         .iter()
         .enumerate()
         .filter_map(|(i, s)| Some((i, finish(s)?)))
-        .min_by_key(|(_, total)| *total)?;
+        .filter(|(_, total)| *total < below);
+    let Some((mut at, _)) = totals.min_by_key(|(_, total)| *total) else {
+        return (None, is_complete);
+    };
     let mut choice = vec![None; cart.len()];
     for (line, layer) in lines.iter().zip(&layers[1..]).rev() {
         choice[*line] = Some(chosen[layer[at].store]);
         at = layer[at].parent;
     }
-    plan(cart, stores, &choice, proven)
+    (plan(cart, stores, &choice), is_complete)
 }
 
 /// Keeps half of the states for a low cost, and half for being close to the limits of the stores.
@@ -232,12 +277,7 @@ pub struct Plan {
 }
 
 /// Makes the plan for a choice of store per line. None means that a store does not accept its order.
-fn plan(
-    cart: &[Costs],
-    stores: &[Delivery],
-    choice: &[Option<usize>],
-    proven: bool,
-) -> Option<Plan> {
+fn plan(cart: &[Costs], stores: &[Delivery], choice: &[Option<usize>]) -> Option<Plan> {
     let mut orders: Vec<Order> = Vec::new();
     let mut missing = Vec::new();
     for (line, store) in choice.iter().enumerate() {
@@ -271,7 +311,7 @@ fn plan(
         orders,
         missing,
         total,
-        proven,
+        proven: false,
     })
 }
 
@@ -284,7 +324,7 @@ mod tests {
             fee: Money(fee),
             minimum: Money(minimum),
             free_from: free_from.map(Money),
-            assumed: false,
+            ..Delivery::default()
         }
     }
 
@@ -308,7 +348,7 @@ mod tests {
     fn adds_up_a_plan_with_delivery() {
         let cart = [costs(&[1000, 900]), costs(&[500, 0]), costs(&[0, 0])];
         let stores = [delivery(990, 0, None), delivery(1099, 0, None)];
-        let plan = plan(&cart, &stores, &[Some(1), Some(0), None], true).unwrap();
+        let plan = plan(&cart, &stores, &[Some(1), Some(0), None]).unwrap();
         assert_eq!(plan.total, Money(900 + 1099 + 500 + 990));
         assert_eq!(plan.missing, [2]);
         assert_eq!(
@@ -329,7 +369,7 @@ mod tests {
             costs(&[5000, 1000]),
         ];
         let stores = [delivery(0, 0, None), delivery(0, 2000, None)];
-        let plan = cheapest(&cart, &stores, &[0, 1]).unwrap();
+        let plan = cheapest(&cart, &stores, &[0, 1], None).unwrap();
         assert_eq!((plan.total, plan.proven), (Money(1050 + 1000 + 1000), true));
         assert_eq!(plan.orders[1].lines, [0, 2]);
     }
@@ -338,10 +378,13 @@ mod tests {
     fn pays_more_for_an_item_to_get_free_delivery() {
         let cart = [costs(&[1000, 1100]), costs(&[0, 6900])];
         let stores = [delivery(990, 0, None), delivery(1500, 0, Some(8000))];
-        assert_eq!(cheapest(&cart, &stores, &[1]).unwrap().total, Money(8000));
+        assert_eq!(
+            cheapest(&cart, &stores, &[1], None).unwrap().total,
+            Money(8000)
+        );
         // Both stores: R$ 10,00 + 9,90 and R$ 69,00 + 15,00.
         assert_eq!(
-            cheapest(&cart, &stores, &[0, 1]).unwrap().total,
+            cheapest(&cart, &stores, &[0, 1], None).unwrap().total,
             Money(1000 + 990 + 6900 + 1500)
         );
     }
@@ -350,9 +393,12 @@ mod tests {
     fn rejects_stores_that_do_not_accept_the_order() {
         let cart = [costs(&[1000, 900])];
         let stores = [delivery(0, 5000, None), delivery(0, 0, None)];
-        assert_eq!(cheapest(&cart, &stores, &[0]), None);
-        assert_eq!(cheapest(&cart, &stores, &[0, 1]), None);
-        assert_eq!(cheapest(&cart, &stores, &[1]).unwrap().total, Money(900));
+        assert_eq!(cheapest(&cart, &stores, &[0], None), None);
+        assert_eq!(cheapest(&cart, &stores, &[0, 1], None), None);
+        assert_eq!(
+            cheapest(&cart, &stores, &[1], None).unwrap().total,
+            Money(900)
+        );
     }
 
     /// Tries every choice of store for every line.
@@ -374,7 +420,7 @@ mod tests {
         }
         choices
             .iter()
-            .filter_map(|choice| plan(cart, stores, choice, true))
+            .filter_map(|choice| plan(cart, stores, choice))
             .filter(|plan| plan.orders.len() == chosen.len())
             .map(|plan| plan.total)
             .min()
@@ -421,7 +467,7 @@ mod tests {
         for case in 0..400 {
             let (cart, stores) = random_case(&mut random, 7, 3);
             for chosen in [&[0][..], &[1], &[0, 1], &[1, 2], &[0, 1, 2]] {
-                let plan = cheapest(&cart, &stores, chosen);
+                let plan = cheapest(&cart, &stores, chosen, None);
                 let expected = brute_force(&cart, &stores, chosen);
                 assert_eq!(
                     plan.as_ref().map(|p| p.total),
@@ -432,6 +478,43 @@ mod tests {
             }
         }
         assert!(accepted > 500, "only {accepted} cases had a plan");
+    }
+
+    #[test]
+    fn leaves_out_only_combinations_that_cost_no_less_than_a_part_of_them() {
+        let mut random = Random(31);
+        let sets: Vec<Vec<usize>> = (1..16)
+            .map(|set| (0..4).filter(|store| set >> store & 1 == 1).collect())
+            .collect();
+        for case in 0..150 {
+            let (cart, stores) = random_case(&mut random, 6, 4);
+            let has = |costs: &Costs, set: &[usize]| set.iter().any(|s| costs[*s].is_some());
+            let known = sets.iter().map(|set| {
+                let lines = cart.iter().filter(|costs| has(costs, set)).count();
+                (set, lines, brute_force(&cart, &stores, set))
+            });
+            let known: Vec<_> = known.collect();
+            let mut expected = Vec::new();
+            for (set, lines, total) in &known {
+                let mut parts = known
+                    .iter()
+                    .filter(|part| part.0 != *set && part.0.iter().all(|s| set.contains(s)));
+                if let Some(total) = total
+                    && !parts.any(|part| part.1 == *lines && part.2.is_some_and(|t| t <= *total))
+                {
+                    expected.push(((*set).clone(), *total));
+                }
+            }
+            let found = compare(&cart, &stores).into_iter().map(|plan| {
+                assert!(plan.proven);
+                let stores: Vec<usize> = plan.orders.iter().map(|order| order.store).collect();
+                (stores, plan.total)
+            });
+            let mut found: Vec<_> = found.collect();
+            found.sort();
+            expected.sort();
+            assert_eq!(found, expected, "case {case}: {cart:?} {stores:?}");
+        }
     }
 
     #[test]

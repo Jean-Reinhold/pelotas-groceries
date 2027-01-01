@@ -3,7 +3,7 @@
 //! These requests call only the cart. None of them opens a checkout step or sends an address.
 
 use crate::{
-    delivery,
+    delivery::{self, Quote},
     error::{Error, Result},
     fill::{Cart, Held, HeldItems, Item},
     http::{Http, Request},
@@ -11,7 +11,7 @@ use crate::{
     optimize::Delivery,
     product::StoreId,
     session::{Cookies, Sessions, header, renew},
-    store::{guanabara, stok},
+    store::{Platform, osuper, stok},
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -19,7 +19,6 @@ use std::sync::LazyLock;
 
 /// The names of the stores in the file with the sign-ins.
 pub const TREICHEL: &str = "treichel";
-pub const GUANABARA: &str = "guanabara";
 pub const NICOLINI: &str = "nicolini";
 pub const PERUZZO: &str = "peruzzo";
 pub const STOK: &str = "stok-center";
@@ -147,12 +146,12 @@ impl<H: Http> Cart for TreichelCart<'_, H> {
         })
     }
 
-    fn change(&mut self, item: &Item, have: i64) -> Result<()> {
-        let sku = item.product.sku.as_str();
-        let (action, change) = if have < self.amount(item) {
+    fn change(&mut self, sku: &str, have: i64, want: i64) -> Result<()> {
+        let quantity = want / 1000;
+        let (action, change) = if have < want {
             (
                 "items",
-                json!({"id": sku, "quantity": item.packs, "seller": "1"}),
+                json!({"id": sku, "quantity": quantity, "seller": "1"}),
             )
         } else {
             let form = self.form()?;
@@ -168,7 +167,7 @@ impl<H: Http> Cart for TreichelCart<'_, H> {
                 [] => return Ok(()),
                 [index] => (
                     "items/update",
-                    json!({"index": index, "quantity": item.packs}),
+                    json!({"index": index, "quantity": quantity}),
                 ),
                 _ => {
                     return Err(Error::data(
@@ -189,15 +188,15 @@ impl<H: Http> Cart for TreichelCart<'_, H> {
         let Some(cep) = &self.cep else {
             return Ok(None);
         };
-        let items: Vec<(&str, u32)> = items
+        let items: Vec<(String, u32)> = items
             .iter()
-            .map(|item| (item.product.sku.as_str(), item.packs))
+            .map(|item| (item.product.sku.clone(), item.packs))
             .collect();
         Ok(Some(delivery::treichel(self.http, cep, &items)?.0.fee))
     }
 }
 
-/// Nicolini runs on WooCommerce. It has no account here, so every fill starts a new cart. The link hands it over.
+/// Nicolini runs on WooCommerce. It has no account here. Whoever has the token has the cart, and the link hands it over.
 pub struct NicoliniCart<'a, H> {
     http: &'a H,
     token: String,
@@ -208,8 +207,16 @@ const WOO: &str = "https://pelotas.supernicolini.com.br/wp-json/wc/store/v1/cart
 const WOO_CART: &str = "cart-token";
 
 impl<'a, H: Http> NicoliniCart<'a, H> {
+    /// Opens the cart of the last fill. The store keeps it for two days, and then it starts a new one.
     pub fn open(http: &'a H, sessions: &Sessions, neighbourhood: Option<String>) -> Result<Self> {
-        let answer = http.fetch(&Request::get(WOO))?;
+        let known = sessions.get(NICOLINI)?;
+        let known = known
+            .get(WOO_CART)
+            .map(|token| ("Cart-Token", token.as_str()));
+        let answer = http.fetch(&Request {
+            headers: known.as_slice(),
+            ..Request::get(WOO)
+        })?;
         let token = answer
             .header("Cart-Token")
             .ok_or_else(|| Error::data("Nicolini did not start a cart"))?;
@@ -235,8 +242,8 @@ impl<'a, H: Http> NicoliniCart<'a, H> {
 }
 
 impl<H: Http> Cart for NicoliniCart<'_, H> {
-    fn advice(&self) -> &'static str {
-        " Choose your neighbourhood there, because the store selects another one."
+    fn advice(&self) -> String {
+        " Choose your neighbourhood there, because the store selects another one.".into()
     }
 
     fn read(&mut self) -> Result<HeldItems> {
@@ -250,25 +257,25 @@ impl<H: Http> Cart for NicoliniCart<'_, H> {
         })
     }
 
-    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
-        let sku: u64 = item
-            .product
-            .sku
+    fn change(&mut self, sku: &str, _: i64, want: i64) -> Result<()> {
+        let sku: u64 = sku
             .parse()
             .map_err(|_| Error::data("the Nicolini SKU is not a number"))?;
+        let quantity = want / 1000;
         let cart = self.send("", None)?;
         let line = cart["items"]
             .as_array()
             .and_then(|items| items.iter().find(|line| line["id"] == sku));
         match line {
+            // The store refuses an update to zero.
+            Some(line) if quantity == 0 => {
+                self.send("/remove-item", Some(json!({"key": line["key"]})))?
+            }
             Some(line) => self.send(
                 "/update-item",
-                Some(json!({"key": line["key"], "quantity": item.packs})),
+                Some(json!({"key": line["key"], "quantity": quantity})),
             )?,
-            None => self.send(
-                "/add-item",
-                Some(json!({"id": sku, "quantity": item.packs})),
-            )?,
+            None => self.send("/add-item", Some(json!({"id": sku, "quantity": quantity})))?,
         };
         Ok(())
     }
@@ -301,6 +308,15 @@ impl<'a, H: Http> PeruzzoCart<'a, H> {
         let mut cart = PeruzzoCart { http, cookies };
         if cart.is_customer()? {
             return Ok(cart);
+        }
+        let _turn = sessions.renewal(PERUZZO)?;
+        let cookies = sessions.get(PERUZZO)?;
+        if cookies != cart.cookies {
+            // Another command renewed it in the meantime.
+            cart.cookies = cookies;
+            if cart.is_customer()? {
+                return Ok(cart);
+            }
         }
         let answer = http.send(&Request {
             headers: &[PERUZZO_ORIGIN, ("Cookie", &header(&cart.cookies))],
@@ -404,12 +420,12 @@ impl<H: Http> Cart for PeruzzoCart<'_, H> {
         })
     }
 
-    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
-        let quantity = self.amount(item) as f64 / 1000.0;
+    fn change(&mut self, sku: &str, _: i64, want: i64) -> Result<()> {
+        let quantity = want as f64 / 1000.0;
         self.shop(
             "mutation AddOrUpdateCartItem($data: AddOrUpdateCartItemInput!) {
                 addOrUpdateCartItem(data: $data) { cartItem { id } } }",
-            json!({"data": {"productId": item.product.sku, "quantity": quantity, "storeId": "3"}}),
+            json!({"data": {"productId": sku, "quantity": quantity, "storeId": "3"}}),
         )?;
         Ok(())
     }
@@ -432,7 +448,7 @@ impl<'a, H: Http> StokCart<'a, H> {
         let customer = stok::Visit::customer(&sessions.get(STOK)?)
             .ok_or_else(|| no_sign_in(StoreId::StokCenter))?;
         // The store refuses this request from a visitor.
-        match customer.ask(http, stok::ADDRESSES, None) {
+        match customer.ask(http, "GET", stok::ADDRESSES, None) {
             Ok(mut answer) => Ok(StokCart {
                 http,
                 customer,
@@ -443,16 +459,17 @@ impl<'a, H: Http> StokCart<'a, H> {
         }
     }
 
-    fn shop(&self, path: &str, change: Option<Value>) -> Result<Value> {
+    fn shop(&self, method: &'static str, path: &str, json: Option<Value>) -> Result<Value> {
         let url = format!("{}{path}", stok::API);
-        Ok(self.customer.ask(self.http, &url, change)?["data"].take())
+        Ok(self.customer.ask(self.http, method, &url, json)?["data"].take())
     }
 
     /// The fee and the first delivery window for the address of the account, for an order of this many units.
-    pub fn delivery(&self, units: u32) -> Result<(Delivery, Option<String>)> {
+    pub fn delivery(&self, units: u32) -> Result<Quote> {
         let address = id(&main_address(&self.addresses, "principal")?)
             .ok_or_else(|| Error::data("cannot read the address of the account"))?;
         delivery::stok(&self.shop(
+            "GET",
             &format!("/compras/checkout/calcular_frete/endereco/{address}/total_itens/{units}?peso_itens=0&tipo_cliente=1"),
             None,
         )?)
@@ -461,7 +478,7 @@ impl<'a, H: Http> StokCart<'a, H> {
 
 impl<H: Http> Cart for StokCart<'_, H> {
     fn read(&mut self) -> Result<HeldItems> {
-        held(&self.shop("/carrinhos", None)?["itens"], |item| {
+        held(&self.shop("GET", "/carrinhos", None)?["itens"], |item| {
             // A set of products has no product ID of its own.
             let sku = if item["tipo"] == 1 {
                 id(&item["produto_id"])?
@@ -482,16 +499,26 @@ impl<H: Http> Cart for StokCart<'_, H> {
         })
     }
 
-    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
-        let id: u64 = item
-            .product
-            .sku
+    fn change(&mut self, sku: &str, _: i64, want: i64) -> Result<()> {
+        let product: u64 = sku
             .parse()
             .map_err(|_| Error::data("the Stok Center SKU is not a number"))?;
-        self.shop(
-            "/carrinhos/atualizar_item/omnichannel",
-            Some(json!({"mercadoria_id": id, "quantidade": item.packs, "tipo": 1})),
-        )?;
+        if want > 0 {
+            self.shop(
+                "POST",
+                "/carrinhos/atualizar_item/omnichannel",
+                Some(json!({"mercadoria_id": product, "quantidade": want / 1000, "tipo": 1})),
+            )?;
+            return Ok(());
+        }
+        // Only the number of the line in the cart removes a product.
+        let cart = self.shop("GET", "/carrinhos", None)?;
+        let lines = cart["itens"].as_array().into_iter().flatten();
+        for line in lines.filter(|line| line["tipo"] == 1 && line["produto_id"] == product) {
+            let line = id(&line["item_id"])
+                .ok_or_else(|| Error::data("cannot read a product in the cart"))?;
+            self.shop("DELETE", &format!("/carrinhos/remover_item/{line}"), None)?;
+        }
         Ok(())
     }
 
@@ -501,38 +528,49 @@ impl<H: Http> Cart for StokCart<'_, H> {
     }
 }
 
-/// Guanabara keeps one cart per branch with the account, so the user has to be signed in.
-pub struct GuanabaraCart<'a, H> {
+/// A shop on Osuper keeps one cart per branch with the account, so the user has to be signed in.
+pub struct OsuperCart<'a, H> {
     http: &'a H,
     token: String,
-    branch: StoreId,
+    shop: &'static osuper::Shop,
 }
 
 /// The cookies with the access token and the token that renews it.
 const ACCESS: &str = "at";
 const REFRESH: &str = "rt";
 
-impl<'a, H: Http> GuanabaraCart<'a, H> {
+impl<'a, H: Http> OsuperCart<'a, H> {
     /// Checks the sign-in. The access token lasts 30 days, so this asks for a new one when the store does not take it.
-    pub fn open(http: &'a H, sessions: &Sessions, branch: StoreId) -> Result<Self> {
-        let mut cookies = sessions.get(GUANABARA)?;
+    pub fn open(http: &'a H, sessions: &Sessions, shop: &'static osuper::Shop) -> Result<Self> {
+        let mut cookies = sessions.get(shop.account)?;
         let token = |cookies: &Cookies, name: &str| {
             crate::session::decode(cookies.get(name).map_or("", String::as_str))
         };
-        let mut cart = GuanabaraCart {
+        let mut cart = OsuperCart {
             http,
             token: token(&cookies, ACCESS),
-            branch,
+            shop,
         };
         if !cart.token.is_empty() && cart.is_customer()? {
             return Ok(cart);
         }
+        let _turn = sessions.renewal(shop.account)?;
+        let now = sessions.get(shop.account)?;
+        if now != cookies {
+            // The other branch renewed it in the meantime.
+            cookies = now;
+            cart.token = token(&cookies, ACCESS);
+            if cart.is_customer()? {
+                return Ok(cart);
+            }
+        }
         let refresh = token(&cookies, REFRESH);
         if refresh.is_empty() {
-            return Err(no_sign_in(branch));
+            return Err(no_sign_in(shop.store));
         }
-        let answer = guanabara::ask(
+        let answer = osuper::ask(
             http,
+            shop,
             None,
             "mutation RefreshSessionMutation($refreshToken: String!) {
                 refreshSession(refreshToken: $refreshToken) { token refreshToken } }",
@@ -540,24 +578,24 @@ impl<'a, H: Http> GuanabaraCart<'a, H> {
         )?;
         let new = &answer["data"]["refreshSession"];
         let Some(access) = new["token"].as_str() else {
-            return Err(no_sign_in(branch));
+            return Err(no_sign_in(shop.store));
         };
         cart.token = access.to_string();
         cookies.insert(ACCESS.into(), access.into());
         if let Some(refresh) = new["refreshToken"].as_str() {
             cookies.insert(REFRESH.into(), refresh.into());
         }
-        sessions.save(GUANABARA, &cookies)?;
+        sessions.save(shop.account, &cookies)?;
         if cart.is_customer()? {
             Ok(cart)
         } else {
-            Err(no_sign_in(branch))
+            Err(no_sign_in(shop.store))
         }
     }
 
     fn is_customer(&self) -> Result<bool> {
         let query = "query Customer { customerViewer { id } }";
-        match guanabara::ask(self.http, Some(&self.token), query, json!({})) {
+        match osuper::ask(self.http, self.shop, Some(&self.token), query, json!({})) {
             // The store answers an old token with an error in the data.
             Ok(answer) => Ok(!answer["data"]["customerViewer"].is_null()),
             Err(Error::Refused { status: 401, .. }) => Ok(false),
@@ -566,9 +604,10 @@ impl<'a, H: Http> GuanabaraCart<'a, H> {
     }
 
     fn shop(&self, query: &str, mut variables: Value) -> Result<Value> {
-        variables["storeId"] = json!(guanabara::shop_id(self.branch));
-        graphql(guanabara::ask(
+        variables["storeId"] = json!(self.shop.id);
+        graphql(osuper::ask(
             self.http,
+            self.shop,
             Some(&self.token),
             query,
             variables,
@@ -576,7 +615,7 @@ impl<'a, H: Http> GuanabaraCart<'a, H> {
     }
 
     /// The fee and the first free window for the address of the account.
-    pub fn delivery(&self) -> Result<(Delivery, Option<String>)> {
+    pub fn delivery(&self) -> Result<Quote> {
         let answer = self.shop(
             "query Area($storeId: ID!) { customerViewer { id defaultAddress { id
                 deliveryArea(storeId: $storeId) { id price minFreeDeliveryPerArea { active minOrderValueFreeDelivery }
@@ -599,22 +638,20 @@ impl<'a, H: Http> GuanabaraCart<'a, H> {
             Value::Null => &json!([]),
             days => days,
         };
-        delivery::guanabara(self.branch, &address["deliveryArea"], days)
+        delivery::osuper(self.shop.store, &address["deliveryArea"], days)
     }
 }
 
-impl<H: Http> Cart for GuanabaraCart<'_, H> {
+impl<H: Http> Cart for OsuperCart<'_, H> {
     fn amount(&self, item: &Item) -> i64 {
         i64::from(item.packs) * item.weight()
     }
 
-    fn advice(&self) -> &'static str {
-        match self.branch {
-            StoreId::GuanabaraDAlmeida => {
-                " On the website, choose the branch D. Almeida to see it."
-            }
-            _ => " On the website, choose the branch Dom Pedro to see it.",
-        }
+    fn advice(&self) -> String {
+        format!(
+            " On the website, choose the branch {} to see it.",
+            self.shop.branch
+        )
     }
 
     fn read(&mut self) -> Result<HeldItems> {
@@ -632,11 +669,11 @@ impl<H: Http> Cart for GuanabaraCart<'_, H> {
         })
     }
 
-    fn change(&mut self, item: &Item, _: i64) -> Result<()> {
+    fn change(&mut self, sku: &str, _: i64, want: i64) -> Result<()> {
         self.shop(
             "mutation UpdateCartItem($storeId: ID!, $productId: ID!, $quantity: Float!) {
                 updateCartItem(storeId: $storeId, productId: $productId, quantity: $quantity) { id } }",
-            json!({"productId": item.product.sku, "quantity": self.amount(item) as f64 / 1000.0}),
+            json!({"productId": sku, "quantity": want as f64 / 1000.0}),
         )?;
         Ok(())
     }
@@ -647,19 +684,82 @@ impl<H: Http> Cart for GuanabaraCart<'_, H> {
     }
 }
 
+/// Where the user lives. Treichel and Nicolini calculate their fee with it, and the other stores with the address of
+/// the account.
+#[derive(Clone, Debug, Default)]
+pub struct Area {
+    pub cep: Option<String>,
+    pub neighbourhood: Option<String>,
+}
+
+/// Opens the cart of the user at a store.
+pub fn open<'a>(
+    http: &'a impl Http,
+    sessions: &Sessions,
+    store: StoreId,
+    area: Area,
+) -> Result<Box<dyn Cart + 'a>> {
+    Ok(match store.platform() {
+        Platform::Vtex => Box::new(TreichelCart::open(http, sessions, area.cep)?),
+        Platform::Osuper(shop) => Box::new(OsuperCart::open(http, sessions, shop)?),
+        Platform::WooCommerce => Box::new(NicoliniCart::open(http, sessions, area.neighbourhood)?),
+        Platform::Mercafacil => Box::new(PeruzzoCart::open(http, sessions)?),
+        Platform::VipCommerce => Box::new(StokCart::open(http, sessions)?),
+    })
+}
+
+/// Asks a store what it charges now to deliver these goods to the user. An input error says what the store still needs.
+pub fn quote(
+    http: &impl Http,
+    sessions: &Sessions,
+    store: StoreId,
+    area: Area,
+    goods: &[(String, u32)],
+) -> Result<Quote> {
+    let any = || {
+        let missing = || {
+            Error::input(format!(
+                "no catalogue yet. Run: groceries sync {}",
+                store.slug()
+            ))
+        };
+        goods.first().map(|(sku, _)| sku).ok_or_else(missing)
+    };
+    match store.platform() {
+        Platform::Vtex => {
+            let missing = "it needs your postal code. Run: groceries address --cep CEP";
+            let cep = area.cep.ok_or_else(|| Error::input(missing))?;
+            any()?;
+            delivery::treichel(http, &cep, goods)
+        }
+        Platform::WooCommerce => {
+            let missing =
+                "it needs your neighbourhood. Run: groceries address --neighbourhood NAME";
+            let name = area.neighbourhood.ok_or_else(|| Error::input(missing))?;
+            Ok((delivery::nicolini(http, &name, any()?)?, None))
+        }
+        Platform::Mercafacil => Ok((PeruzzoCart::open(http, sessions)?.delivery(None)?, None)),
+        Platform::VipCommerce => {
+            let units = goods.iter().map(|(_, packs)| packs).sum::<u32>().max(1);
+            StokCart::open(http, sessions)?.delivery(units)
+        }
+        Platform::Osuper(shop) => OsuperCart::open(http, sessions, shop)?.delivery(),
+    }
+}
+
 /// Whether the store takes the saved sign-in. Nicolini needs none.
 pub fn is_signed_in(http: &impl Http, sessions: &Sessions, store: StoreId) -> Result<bool> {
-    let opened = match store {
-        StoreId::Treichel => {
+    let opened = match store.platform() {
+        Platform::Vtex => {
             if vtex_id(&sessions.get(TREICHEL)?).is_none() {
                 return Ok(false);
             }
             return Ok(TreichelCart::open(http, sessions, None)?.has_customer);
         }
-        StoreId::Nicolini => Ok(()),
-        StoreId::Peruzzo => PeruzzoCart::open(http, sessions).map(drop),
-        StoreId::StokCenter => StokCart::open(http, sessions).map(drop),
-        branch => GuanabaraCart::open(http, sessions, branch).map(drop),
+        Platform::WooCommerce => Ok(()),
+        Platform::Mercafacil => PeruzzoCart::open(http, sessions).map(drop),
+        Platform::VipCommerce => StokCart::open(http, sessions).map(drop),
+        Platform::Osuper(shop) => OsuperCart::open(http, sessions, shop).map(drop),
     };
     match opened {
         Ok(()) => Ok(true),
@@ -672,20 +772,20 @@ pub fn is_signed_in(http: &impl Http, sessions: &Sessions, store: StoreId) -> Re
 /// cart, so only the local page uses it, and no message shows it.
 pub fn link(sessions: &Sessions, store: StoreId) -> Result<String> {
     let missing = || Error::input(format!("{store} has no cart yet"));
-    Ok(match store {
-        StoreId::Treichel => {
+    Ok(match store.platform() {
+        Platform::Vtex => {
             let cookies = sessions.get(TREICHEL)?;
             let id = vtex_id(&cookies).ok_or_else(missing)?;
             format!("https://delivery.atacadotreichel.com.br/checkout/?orderFormId={id}#/cart")
         }
-        StoreId::Nicolini => {
+        Platform::WooCommerce => {
             let cookies = sessions.get(NICOLINI)?;
             let token = cookies.get(WOO_CART).ok_or_else(missing)?;
             format!("https://pelotas.supernicolini.com.br/carrinho/?session={token}")
         }
-        StoreId::Peruzzo => "https://www.compreperuzzo.com.br/pelotas/checkout/carrinho".into(),
-        StoreId::StokCenter => format!("{}/carrinho", stok::HOST),
-        _ => "https://smguanabaraonline.com.br/".into(),
+        Platform::Mercafacil => "https://www.compreperuzzo.com.br/pelotas/checkout/carrinho".into(),
+        Platform::VipCommerce => format!("{}/carrinho", stok::HOST),
+        Platform::Osuper(shop) => format!("{}/", shop.host),
     })
 }
 
@@ -739,6 +839,7 @@ mod tests {
             product: Product::new(StoreId::Treichel, sku, "P", ""),
             packs,
             total: Money(500),
+            lines: vec![],
         }
     }
 
@@ -760,8 +861,8 @@ mod tests {
         let read = cart.read().unwrap();
         assert_eq!((read["7"].amount, read["7"].total), (3000, Money(599)));
         assert_eq!(read["9"].total, Money(100));
-        cart.change(&item("8", 2), 0).unwrap();
-        cart.change(&item("7", 2), 3000).unwrap();
+        cart.change("8", 0, 2000).unwrap();
+        cart.change("7", 3000, 2000).unwrap();
         let sent = http.sent.lock().unwrap();
         assert_eq!(
             (sent[2].0.as_str(), sent[2].2.as_str()),
@@ -813,7 +914,7 @@ mod tests {
         let sessions = Temporary::create();
         sessions
             .0
-            .save(GUANABARA, &cookies(&[("at", "old"), ("rt", "r%3D")]))
+            .save("guanabara", &cookies(&[("at", "old"), ("rt", "r%3D")]))
             .unwrap();
         let http = store(&[
             (
@@ -831,18 +932,19 @@ mod tests {
                 r#"{"data":null,"errors":[{"message":"Produto indisponível"}]}"#,
             ),
         ]);
-        let mut cart = GuanabaraCart::open(&http, &sessions.0, StoreId::GuanabaraDAlmeida).unwrap();
+        let mut cart = OsuperCart::open(&http, &sessions.0, &osuper::D_ALMEIDA).unwrap();
         let mut banana = item("5", 8);
         banana.product.by_weight = true;
         banana.product.content = Some(Content::new(0.1, Unit::Kilogram));
-        cart.change(&banana, 0).unwrap();
-        let error = cart.change(&banana, 0).unwrap_err().to_string();
+        assert_eq!(cart.amount(&banana), 800);
+        cart.change("5", 0, 800).unwrap();
+        let error = cart.change("5", 0, 800).unwrap_err().to_string();
         assert_eq!(error, "Produto indisponível");
         let sent = http.sent.lock().unwrap();
         assert!(sent[1].2.contains(r#""refreshToken":"r=""#));
         assert!(sent[3].1.contains("Bearer new"));
         assert!(sent[3].2.contains(r#""quantity":0.8,"storeId":"1392""#));
-        let saved = sessions.0.get(GUANABARA).unwrap();
+        let saved = sessions.0.get("guanabara").unwrap();
         assert_eq!((saved["at"].as_str(), saved["rt"].as_str()), ("new", "r2"));
     }
 
@@ -883,7 +985,7 @@ mod tests {
         assert_eq!(read["set 3"].total, Money(935));
         assert_eq!(cart.fee(&[item("7", 6)]).unwrap(), Some(Money(1790)));
         assert_eq!(
-            cart.change(&item("7", 99), 0).unwrap_err().to_string(),
+            cart.change("7", 6000, 99_000).unwrap_err().to_string(),
             "Quantidade máxima"
         );
         let sent = http.sent.lock().unwrap();
@@ -893,7 +995,44 @@ mod tests {
     }
 
     #[test]
-    fn nicolini_starts_a_new_cart_for_every_fill() {
+    fn a_product_leaves_every_cart_the_way_its_store_wants() {
+        let sessions = Temporary::create();
+        let form = r#"{"orderFormId":"ab12","items":[{"id":"7","quantity":3}]}"#;
+        let http = store(&[(200, form), (200, form), (200, "{}")]);
+        let mut cart = TreichelCart::open(&http, &sessions.0, None).unwrap();
+        cart.change("7", 3000, 0).unwrap();
+        let sent = http.sent.lock().unwrap().pop().unwrap();
+        assert_eq!(sent.2, r#"{"orderItems":[{"index":0,"quantity":0}]}"#);
+
+        let http = store(&[
+            (200, "{}"),
+            (200, r#"{"items":[{"id":7,"key":"k"}]}"#),
+            (200, "{}"),
+        ]);
+        http.answers.lock().unwrap()[2].headers = vec![("Cart-Token".into(), "t".into())];
+        let mut cart = NicoliniCart::open(&http, &sessions.0, None).unwrap();
+        cart.change("7", 3000, 0).unwrap();
+        let sent = http.sent.lock().unwrap().pop().unwrap();
+        assert!(sent.0.ends_with("/cart/remove-item"));
+        assert_eq!(sent.2, r#"{"key":"k"}"#);
+
+        sessions
+            .0
+            .save(STOK, &cookies(&[("cliente-token", "eyJa.b.c")]))
+            .unwrap();
+        // The set of products has the number 7 too, and it stays.
+        let items =
+            r#"{"data":{"itens":[{"tipo":2,"item_id":7},{"tipo":1,"item_id":31,"produto_id":7}]}}"#;
+        let http = store(&[(200, r#"{"data":[]}"#), (200, items), (200, "{}")]);
+        let mut cart = StokCart::open(&http, &sessions.0).unwrap();
+        cart.change("7", 3000, 0).unwrap();
+        let sent = http.sent.lock().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert!(sent[2].0.starts_with("DELETE ") && sent[2].0.ends_with("/remover_item/31"));
+    }
+
+    #[test]
+    fn nicolini_goes_on_with_the_cart_of_the_last_fill() {
         let sessions = Temporary::create();
         let http = store(&[
             (200, "{}"),
@@ -906,15 +1045,20 @@ mod tests {
         ]);
         http.answers.lock().unwrap()[3].headers = vec![("Cart-Token".into(), "t1".into())];
         let mut cart = NicoliniCart::open(&http, &sessions.0, None).unwrap();
-        cart.change(&item("7", 2), 0).unwrap();
+        cart.change("7", 0, 2000).unwrap();
         assert_eq!(cart.read().unwrap()["7"].total, Money(438));
         let sent = http.sent.lock().unwrap();
+        assert_eq!(sent[0].1, "");
         assert!(sent[2].0.ends_with("/cart/add-item"));
         assert_eq!(sent[2].1, "Cart-Token: t1");
-        assert!(
-            link(&sessions.0, StoreId::Nicolini)
-                .unwrap()
-                .ends_with("?session=t1")
-        );
+        let link = || link(&sessions.0, StoreId::Nicolini).unwrap();
+        assert!(link().ends_with("?session=t1"));
+
+        // The store gives a new token for the same cart each time.
+        let http = store(&[(200, "{}")]);
+        http.answers.lock().unwrap()[0].headers = vec![("Cart-Token".into(), "t2".into())];
+        NicoliniCart::open(&http, &sessions.0, None).unwrap();
+        assert_eq!(http.sent.lock().unwrap()[0].1, "Cart-Token: t1");
+        assert!(link().ends_with("?session=t2"));
     }
 }

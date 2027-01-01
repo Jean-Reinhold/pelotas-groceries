@@ -47,8 +47,8 @@ pub struct Site {
 
 /// What the page starts outside the database.
 pub struct Actions<'a> {
-    /// Runs after the user approved a plan.
-    pub approved: &'a dyn Fn() -> Result<()>,
+    /// Fills the carts of the approved plan.
+    pub fill: &'a dyn Fn() -> Result<()>,
     /// The address of the filled cart of a store.
     pub link: &'a dyn Fn(StoreId) -> Result<String>,
 }
@@ -91,7 +91,7 @@ pub fn data(db: &Db) -> Result<Value> {
             .map(|plan| plan.orders.iter().map(|o| o.store).collect::<Vec<_>>())
     );
     data["fills"] = json!(db.fills()?);
-    data["arrivals"] = json!(db.arrivals()?);
+    data["placed"] = json!(db.stores_with_placed()?);
     data["open_clubs"] = json!(
         StoreId::ALL
             .iter()
@@ -131,6 +131,10 @@ fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
         member: bool,
     }
     #[derive(Deserialize)]
+    struct Paid {
+        store: StoreId,
+    }
+    #[derive(Deserialize)]
     struct Change {
         store: StoreId,
         fee: String,
@@ -155,6 +159,8 @@ fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
             db.set_quantity(wanted.line, wanted.quantity)
         }
         "/remove" => db.remove_line(read::<Remove>(text)?.line),
+        "/paid" => db.paid(read::<Paid>(text)?.store),
+        "/not-paid" => db.forget_cart(read::<Paid>(text)?.store),
         "/club" => {
             let club: Club = read(text)?;
             let mut clubs = db.clubs()?;
@@ -177,6 +183,7 @@ fn decide(db: &Db, path: &str, text: &str) -> Result<()> {
                 &Delivery {
                     fee,
                     assumed: false,
+                    by_user: true,
                     ..known.unwrap_or_else(|| delivery::published(wanted.store))
                 },
             )
@@ -254,7 +261,15 @@ impl Site {
         } else if method == Method::Post
             && matches!(
                 path.as_str(),
-                "/approve" | "/revoke" | "/pick" | "/delivery" | "/quantity" | "/remove" | "/club"
+                "/approve"
+                    | "/revoke"
+                    | "/pick"
+                    | "/delivery"
+                    | "/quantity"
+                    | "/remove"
+                    | "/club"
+                    | "/paid"
+                    | "/not-paid"
             )
         {
             // A form of another website cannot send this origin together with JSON.
@@ -268,8 +283,10 @@ impl Site {
                 (403, json!({"message": "forbidden"}).to_string())
             } else {
                 let decided = decide(db, &path, &text).and_then(|()| {
-                    if path == "/approve" {
-                        (actions.approved)()
+                    // After the answer about a paid order, the run goes on with the other carts.
+                    let starts = matches!(path.as_str(), "/approve" | "/paid" | "/not-paid");
+                    if starts && db.waits_for_fill()? {
+                        (actions.fill)()
                     } else {
                         Ok(())
                     }
@@ -321,7 +338,7 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::product::Product;
+    use crate::{approval::FillState, placed::Placed, product::Product};
     use std::{
         io::Write,
         net::TcpStream,
@@ -332,7 +349,7 @@ mod tests {
     /// Runs the site and counts how often it starts to fill.
     fn run(site: &Site, db: &Db, fills: &AtomicU32) {
         let actions = Actions {
-            approved: &|| {
+            fill: &|| {
                 fills.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             },
@@ -440,6 +457,32 @@ mod tests {
             assert_eq!(approve(&format!("http://{local}"), 489), 200);
             assert_eq!(fills.load(Ordering::Relaxed), 1);
             assert!(db.approved().unwrap().is_some());
+
+            // The cart lost its products, and the user did not pay.
+            let answer = |path: &str| {
+                let headers =
+                    format!("{local}\r\nOrigin: http://{local}\r\nContent-Type: application/json");
+                ask(port, "POST", path, &headers, r#"{"store":"nicolini"}"#).0
+            };
+            assert_eq!(answer("/paid"), 409);
+            let placed = Placed {
+                name: "LEITE".into(),
+                before: 0,
+                amount: 1000,
+                lines: vec![(line, 1)],
+            };
+            db.place(StoreId::Nicolini, "1", &placed).unwrap();
+            db.set_fill(StoreId::Nicolini, FillState::Gone, "Paid?")
+                .unwrap();
+            assert_eq!(answer("/not-paid"), 200);
+            assert_eq!(fills.load(Ordering::Relaxed), 2);
+            assert!(db.stores_with_placed().unwrap().is_empty());
+
+            // The user paid the only order, so there is nothing left to fill.
+            db.place(StoreId::Nicolini, "1", &placed).unwrap();
+            assert_eq!(answer("/paid"), 200);
+            assert_eq!(fills.load(Ordering::Relaxed), 2);
+            assert!(db.lines().unwrap().is_empty());
             ask(port, "POST", "/close", &local, "secret");
         });
     }
@@ -451,14 +494,14 @@ mod tests {
         decide(
             &db,
             "/delivery",
-            r#"{"store":"guanabara-dom-pedro","fee":"12,90","arrives":"2026-12-31T18:00"}"#,
+            r#"{"store":"guanabara-dom-pedro","fee":"12,90","arrives":"2099-12-31T18:00"}"#,
         )
         .unwrap();
         let saved = db.deliveries().unwrap()[&StoreId::GuanabaraDomPedro];
         assert_eq!((saved.fee, saved.minimum), (Money(1290), Money(5000)));
         assert_eq!(
             db.arrivals().unwrap()[&StoreId::GuanabaraDomPedro],
-            "2026-12-31T18:00"
+            "2099-12-31T18:00"
         );
         assert!(decide(&db, "/delivery", r#"{"store":"peruzzo","fee":"free"}"#).is_err());
 

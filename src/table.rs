@@ -22,6 +22,8 @@ pub fn table(rows: &[Vec<String>]) -> String {
                 ));
             }
         }
+        // A row can end with empty cells.
+        out.truncate(out.trim_end_matches(' ').len());
         out.push('\n');
     }
     out
@@ -36,7 +38,8 @@ mod tests {
         let rows = [
             vec!["pão".into(), "1".into()],
             vec!["a".into(), "22".into()],
+            vec!["b".into(), "".into()],
         ];
-        assert_eq!(table(&rows), "pão  1\na    22\n");
+        assert_eq!(table(&rows), "pão  1\na    22\nb\n");
     }
 }

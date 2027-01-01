@@ -1,0 +1,34 @@
+{
+  "request": "Groceries for the week, please: 6 L of whole milk, 5 kg of white rice, 1 kg of black beans, 500 g of ground coffee, 12 rolls of 2-ply toilet paper and 2 kg of bananas. Where is it cheapest?",
+  "model": "claude-opus-5-6",
+  "recorded": "2026-12-31",
+  "steps": [
+    {
+      "say": "I'll check which stores are ready first."
+    },
+    {
+      "run": "groceries status"
+    },
+    {
+      "say": "All stores are ready, so I'll write the list and look for matching products."
+    },
+    {
+      "run": "groceries add \"leite integral 1l:6=Whole milk, 1 L\" \"arroz branco 5kg:1=White rice, 5 kg\" \"feijao preto 1kg:1=Black beans, 1 kg\" \"cafe torrado e moido 500g:1=Ground coffee, 500 g\" \"papel higienico folha dupla 30m 12 rolos:1=Toilet paper, 2-ply, 12 rolls of 30 m\" \"banana prata kg:2=Bananas, 2 kg\" && groceries find --limit 6 \"leite integral 1l\" \"arroz branco 5kg\" \"feijao preto 1kg\" \"cafe torrado e moido 500g\" \"papel higienico folha dupla 30m 12 rolos\" \"banana prata kg\""
+    },
+    {
+      "say": "Every store has the same or an equal product for all six items, so I'll choose those and compare the totals with delivery."
+    },
+    {
+      "run": "groceries choose 1 treichel:101 guanabara-dom-pedro:2001 guanabara-d-almeida:2001 gb-mix:4001 nicolini:5001 peruzzo:6001 stok-center:7001 && groceries choose 2 treichel:102 guanabara-dom-pedro:2002 guanabara-d-almeida:2002 gb-mix:4002 nicolini:5002 peruzzo:6002 stok-center:7002 && groceries choose 3 treichel:104 guanabara-dom-pedro:2004 guanabara-d-almeida:2004 gb-mix:4004 nicolini:5004 peruzzo:6004 stok-center:7004 && groceries choose 4 treichel:103 guanabara-dom-pedro:2003 guanabara-d-almeida:2003 gb-mix:4003 nicolini:5003 peruzzo:6003 stok-center:7003 && groceries choose 5 treichel:105 guanabara-dom-pedro:2005 guanabara-d-almeida:2005 gb-mix:4005 nicolini:5005 peruzzo:6005 stok-center:7005 && groceries choose 6 treichel:106x4 guanabara-dom-pedro:2006x20 guanabara-d-almeida:2006x20 gb-mix:4006x2 nicolini:5006x2 peruzzo:6006x4 stok-center:7006x4 && groceries refresh && groceries compare"
+    },
+    {
+      "say": "Stok Center is cheapest: R$ 129.09 for everything, including R$ 12.90 delivery and the R$ 28.90 club price for the coffee. GB Mix is next at R$ 130.49. I'm opening the comparison page, where you can change items and approve a plan; I'll fill the cart only after you approve, and you pay on the store's website."
+    },
+    {
+      "run": "groceries open && groceries fill --wait 10"
+    },
+    {
+      "say": "Both carts are filled with the plan you approved: Nicolini + Stok Center, R$ 134.09 with delivery. Nothing is ordered yet.\n\nNicolini (2 products): choose your neighbourhood in the cart, because the store selects another one. Check that the delivery fee is still R$ 9.99, then pay.\nStok Center (4 products): check the cart and pay.\n\nThe links to both carts are on the page: http://127.0.0.1:60673/\nAfter you pay each one, click \"I paid this order\" there, or tell me."
+    }
+  ]
+}

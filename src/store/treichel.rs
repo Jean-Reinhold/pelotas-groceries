@@ -175,7 +175,7 @@ impl<H: Http> CatalogSource for Treichel<H> {
 }
 
 impl<H: Http> SingleSource for Treichel<H> {
-    fn read(&mut self, known: &Product) -> Result<Option<Product>> {
+    fn read(&self, known: &Product) -> Result<Option<Product>> {
         let found: Vec<Listing> = self
             .http
             .read(&format!(

@@ -12,7 +12,8 @@ const el = (tag, props = {}, ...children) => {
   return node
 }
 
-let data, chosen, shown, busy = false
+// CHOSEN is the plan that the user clicked. Without one, the cheapest counts.
+let data, chosen, shown, busy = false, wasApproved = false, hasEnded = false
 
 const key = plan => plan.orders.map(order => order.store).join('+')
 const storesOf = plan => list(plan.orders.map(order => data.names[order.store]))
@@ -23,12 +24,10 @@ const title = line => together(line.label || line.name)
 const readable = name => together(/[a-zà-ú]/.test(name.replace(/\d+[a-z]+/g, '')) ? name
   : name.toLowerCase().replace(/(^|[\s/.(+-])([a-zà-ú])/g, (all, before, letter) => before + letter.toUpperCase()).replace(/\b(De|Da|Do|E|Em|Com|Para|Ao|C)\b(?=[\s/])/g, word => word.toLowerCase()))
 const without = plan => list(plan.missing.map(id => title(data.lines.find(line => line.id === id))))
-const current = () => data.plans.find(plan => key(plan) === chosen) ?? data.plans[0]
+const current = () => data.plans.find(plan => key(plan) === (data.approved?.join('+') ?? chosen)) ?? data.plans[0]
 
-// Arrival times are local, such as "2026-12-31T12:00", so texts compare like times. A past time says nothing.
-const pad = number => String(number).padStart(2, '0')
-const nowText = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}` }
-const arrival = store => (data.arrivals[store] > nowText() ? data.arrivals[store] : null)
+// Arrival times are in the time of Pelotas, such as "2026-12-31T12:00", so texts compare like times.
+const arrival = store => data.arrivals[store] ?? null
 const arrives = plan => plan.orders.map(order => arrival(order.store)).reduce((last, time) => (last && time ? (time > last ? time : last) : null))
 const dayTime = time => new Date(time).toLocaleString('en-GB', {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})
 
@@ -37,6 +36,12 @@ function clubText({store, price, club_price, club_limit}, packs) {
   if (!club_price) return null
   if (!data.clubs.includes(store)) return `Club members pay ${money(club_price)}`
   return club_limit != null && packs > club_limit ? `Club price for ${club_limit}, the rest at ${money(price)}` : 'Club price'
+}
+
+// Says that the quantity has a lower price, and from which quantity the next one starts.
+function bulkText({steps = []}, packs) {
+  const now = steps.findLast(step => step.from <= packs), next = steps.find(step => step.from > packs)
+  return [now && `Lower price from ${now.from}`, next && `${money(next.price)} each from ${next.from}`].filter(Boolean).join('. ')
 }
 
 function offer(line, store, plan) {
@@ -59,6 +64,7 @@ function offer(line, store, plan) {
   return el('li', {className: bought ? 'offer bought' : 'offer'}, name, button,
     page ? el('a', {href: page, target: '_blank', rel: 'noreferrer', textContent: readable(product.name)}) : readable(product.name),
     clubText(product, packs) ? el('span', {className: 'club', textContent: clubText(product, packs)}) : null,
+    bulkText(product, packs) ? el('span', {className: 'club', textContent: bulkText(product, packs)}) : null,
     note ? el('span', {className: 'alert', textContent: `Differs: ${note}`}) : null)
 }
 
@@ -171,25 +177,43 @@ function bill(plan) {
   $('pay').hidden = !plan
   if (!plan) return
   const row = (name, value, className = '') => [el('dt', {className, textContent: name}), el('dd', {className, textContent: value})]
+  const button = (word, store, text, action) => {
+    const node = el('button', {type: 'button', id: `${word}-${store}`, textContent: text, disabled: busy})
+    node.onclick = action
+    return node
+  }
+  const paid = store => button('paid', store, 'I paid this order', () => {
+    if (confirm(`Did you pay at ${data.names[store]}? Its items leave your list.`)) send('/paid', {store})
+  })
   const state = store => {
     const fill = data.fills[store]
     if (!data.approved) return null
     if (fill?.state === 'done') return el('dt', {className: 'state'}, `Cart ready. ${fill.message} `,
-      el('a', {href: `/cart/${store}`, target: '_blank', rel: 'noreferrer', textContent: 'Open the cart'}))
+      el('a', {href: `/cart/${store}`, target: '_blank', rel: 'noreferrer', textContent: 'Open the cart'}), el('div', {}, paid(store)))
     if (fill?.state === 'failed') return el('dt', {className: 'state alert', textContent: fill.message})
+    if (fill?.state === 'gone') return el('dt', {className: 'state'}, el('span', {className: 'alert', textContent: fill.message}),
+      el('div', {}, paid(store), button('not-paid', store, 'I did not pay', () => send('/not-paid', {store}))))
     return el('dt', {className: 'state muted', textContent: fill ? 'Filling the cart' : 'Waiting for the other cart'})
   }
+  // The carts of the last plan, at stores where this plan buys nothing.
+  const others = Object.keys(data.names).filter(store => !plan.orders.some(order => order.store === store))
+  const old = others.filter(store => data.approved ? data.fills[store] : data.placed.includes(store))
+  const oldState = store => !data.approved ? el('dt', {className: 'state muted', textContent: 'Has the products of your last plan. They leave this cart when you fill the new one.'})
+    : data.fills[store].state === 'done' ? el('dt', {className: 'state', textContent: data.fills[store].message}) : state(store)
   $('bill').replaceChildren(
     ...plan.orders.map(order => el('dl', {className: data.approved ? '' : 'detail'}, el('dt', {className: 'name', textContent: data.names[order.store]}),
       ...row(count(order.lines.length, 'item'), money(order.items)), ...row(data.deliveries[order.store]?.assumed ? 'Delivery, assumed' : 'Delivery', order.delivery ? money(order.delivery) : 'Free'), ...row('Arrives by', arrival(order.store) ? dayTime(arrival(order.store)) : 'Unknown'), state(order.store))),
+    ...old.map(store => el('dl', {}, el('dt', {className: 'name', textContent: data.names[store]}), oldState(store))),
     el('dl', {}, ...row('Total', money(plan.total), 'sum')))
-  const states = plan.orders.map(order => data.fills[order.store]?.state)
+  const states = [...plan.orders.map(order => data.fills[order.store]?.state), ...old.map(store => data.fills[store]?.state)]
   $('approve').hidden = !!data.approved
   $('approve').textContent = `Ready, fill ${plan.orders.length === 1 ? 'my cart' : `my ${plan.orders.length} carts`}`
   $('back').hidden = !data.approved || states.includes('filling')
   $('approve').disabled = $('back').disabled = busy
-  $('note').className = ''
-  $('note').textContent = data.approved && states.every(state => state === 'done') ? 'Open each cart, check it and pay there. Nothing is ordered until you pay.'
+  $('note').className = hasEnded ? 'alert' : ''
+  $('note').textContent = hasEnded ? 'The order changed after you approved it, so no cart fills now. Look at it again.'
+    : data.approved && states.every(state => state === 'done') ? 'Open each cart, check it and pay there. Then say here that you paid. Nothing is ordered until you pay.'
+    : data.approved && states.includes('gone') ? 'Answer first, so that you do not buy anything twice. No cart changed.'
     : data.approved && states.includes('failed') && !states.includes('filling') ? 'A cart is not ready. Go back, and click the button again.'
     : data.approved ? 'The carts fill now. This takes a few seconds.'
     : [plan.missing.length ? `You still need ${without(plan)}.` : '',
@@ -197,7 +221,9 @@ function bill(plan) {
 }
 
 function render() {
-  if (data.approved) chosen = data.approved.join('+')
+  // An approval that ends without a click here ended because a price or the list changed.
+  hasEnded = !data.approved && (hasEnded || wasApproved && !busy)
+  wasApproved = !!data.approved
   const plan = current(), focused = document.activeElement?.id
   items(plan)
   options(plan)
@@ -218,7 +244,8 @@ async function send(path, body) {
     problem = 'The page has no connection to the agent. Ask it to open the page again.'
   }
   busy = false
-  $('approve').disabled = $('back').disabled = false
+  // The page was drawn while it was busy, and no button may stay disabled.
+  if (data.lines?.length) render()
   if (problem) { $('note').className = 'alert'; $('note').textContent = problem }
 }
 $('approve').onclick = () => { const plan = current(); send('/approve', {stores: plan.orders.map(order => order.store), total: plan.total}) }
