@@ -500,6 +500,53 @@ fn every_cart_gets_its_products_and_loses_them_to_another_store() {
 }
 
 #[test]
+fn a_cookie_that_the_store_does_not_take_changes_nothing() {
+    let user = User::new();
+    for account in &ACCOUNTS {
+        let store = account.stores[0];
+        user.sign_in(store);
+        let saved = fs::read_to_string(user.sessions()).unwrap();
+        let right = user.stores.cookies(store);
+        // Every value has the text that no command may show.
+        assert!(right.split("; ").all(|cookie| cookie.contains(SECRET)));
+        let wrong = right.replace(&format!("{SECRET}000"), &format!("{SECRET}fff"));
+        for (cookies, reason) in [
+            (wrong, "does not take this cookie"),
+            (format!("other={SECRET}"), "there is no cookie of"),
+        ] {
+            let run = user.login(store, &cookies);
+            assert!(!run.works);
+            says(&run.err, reason);
+            says(&run.err, account.name);
+            let now = fs::read_to_string(user.sessions()).unwrap();
+            assert_eq!(now, saved, "{store}");
+        }
+        says(&user.status(store), "  yes  ");
+    }
+}
+
+#[test]
+fn an_old_access_token_is_renewed_once_and_saved() {
+    let user = User::at(&[GuanabaraDomPedro, Peruzzo]);
+    for store in [GuanabaraDomPedro, Peruzzo] {
+        let renewals = || {
+            let requests = user.stores.requests(store).into_iter();
+            let renews = |text: &String| {
+                text.contains("refreshSession") || text.contains("/session/refresh")
+            };
+            requests.filter(renews).count()
+        };
+        assert_eq!(renewals(), 0);
+        user.stores.expire(store);
+        // The first command gets a new token, and the second one works with it.
+        for _ in 0..2 {
+            says(&user.status(store), "  yes  ");
+            assert_eq!(renewals(), 1, "{store}");
+        }
+    }
+}
+
+#[test]
 fn choose_takes_a_cheaper_lookalike_only_with_a_reason() {
     let user = User::at(&StoreId::ALL);
     for good in ["milk", "rice", "paper"] {
