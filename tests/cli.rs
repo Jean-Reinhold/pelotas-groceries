@@ -172,6 +172,8 @@ impl User {
             .env_clear()
             .env("XDG_DATA_HOME", &self.folder)
             .env("GROCERIES_STORES_URL", self.stores.address())
+            // With this, the coverage counts what the command runs.
+            .envs(env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
