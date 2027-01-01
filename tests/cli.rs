@@ -770,6 +770,22 @@ fn four_candies_cost_the_price_from_four_units() {
 }
 
 #[test]
+fn two_lines_with_the_same_product_cost_what_the_cart_costs() {
+    let user = User::at(&[StokCenter]);
+    let candy = format!("stok-center:{}", product(StokCenter, "candy").sku);
+    // The cart gets four units, so it has the price from four units.
+    for line in ["1", "2"] {
+        user.ok(["add", "bala de goma 100g:2"]);
+        user.ok(["choose", line, &candy]);
+    }
+    let page = user.open_page();
+    let data = page.approve(&[StokCenter]);
+    let cart = &user.stores.state()["carts"]["stok-center"];
+    assert_eq!(cart[0]["quantity"], 4);
+    assert_eq!(data["plans"][0]["orders"][0]["items"], cart[0]["total"]);
+}
+
+#[test]
 fn the_last_units_of_weighed_goods_are_for_sale() {
     let user = User::at(&[GuanabaraDomPedro]);
     // The store has 1.2 kg, and one unit in the cart is 0.1 kg.

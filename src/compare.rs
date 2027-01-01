@@ -104,6 +104,42 @@ fn assume_fees(deliveries: &mut BTreeMap<StoreId, Delivery>) {
     }
 }
 
+/// Lines with the same product become one product in the cart. A club limit, a bulk price and the stock count for all
+/// of them together. None means that the store has too few.
+fn price_together(
+    ordered: &mut [OrderLine],
+    choices: &BTreeMap<i64, &Choice>,
+    clubs: &BTreeSet<StoreId>,
+) -> Option<()> {
+    let mut same: BTreeMap<&str, Vec<&mut OrderLine>> = BTreeMap::new();
+    for line in ordered {
+        let product = choices[&line.line].product.as_ref()?;
+        same.entry(&product.sku).or_default().push(line);
+    }
+    for lines in same.into_values().filter(|lines| lines.len() > 1) {
+        let mut packs: u32 = lines.iter().map(|line| line.packs).sum();
+        let all = Choice {
+            packs,
+            ..choices[&lines[0].line].clone()
+        };
+        let mut total = cost(&all, clubs)?;
+        for line in lines {
+            // The last line gets the rest, so the lines add up to the total.
+            line.total = Money(total.0 * i64::from(line.packs) / i64::from(packs));
+            line.price = one(line.total, line.packs);
+            total = total - line.total;
+            packs -= line.packs;
+        }
+    }
+    Some(())
+}
+
+/// What one pack costs on average.
+fn one(total: Money, packs: u32) -> Money {
+    let packs = i64::from(packs);
+    Money((total.0 + packs / 2) / packs)
+}
+
 impl Comparison {
     pub fn new(
         lines: Vec<Line>,
@@ -157,47 +193,53 @@ impl Comparison {
                     .unwrap_or_else(|| delivery::published(*s))
             })
             .collect();
-        let (plans, incomplete) = optimize::compare(&costs, &rules)
-            .into_iter()
-            .map(|plan| {
-                let orders: Vec<Order> = plan
-                    .orders
-                    .into_iter()
-                    .map(|order| {
-                        let store = stores[order.store];
-                        let order_line = |&i: &usize| {
-                            let packs = lines[i].choices[&store].packs;
-                            let total = costs[i][order.store].unwrap_or_default();
-                            let half = i64::from(packs) / 2;
-                            OrderLine {
-                                line: lines[i].id,
-                                packs,
-                                price: Money((total.0 + half) / i64::from(packs)),
-                                total,
-                            }
-                        };
-                        Order {
-                            store,
-                            lines: order.lines.iter().map(order_line).collect(),
-                            items: order.items,
-                            delivery: deliveries.contains_key(&store).then_some(order.delivery),
-                        }
-                    })
-                    .collect();
-                Plan {
-                    delivery_known: orders.iter().all(|order| order.delivery.is_some()),
-                    orders,
-                    missing: plan.missing.into_iter().map(|i| lines[i].id).collect(),
-                    total: plan.total,
-                    proven: plan.proven,
+        let to_order = |order: &optimize::Order| {
+            let store = stores[order.store];
+            let choice = |i: &usize| (lines[*i].id, &lines[*i].choices[&store]);
+            let choices: BTreeMap<i64, &Choice> = order.lines.iter().map(choice).collect();
+            let order_line = |i: &usize| {
+                let (line, choice) = choice(i);
+                let total = costs[*i][order.store].unwrap_or_default();
+                OrderLine {
+                    line,
+                    packs: choice.packs,
+                    price: one(total, choice.packs),
+                    total,
                 }
+            };
+            let mut ordered: Vec<OrderLine> = order.lines.iter().map(order_line).collect();
+            price_together(&mut ordered, &choices, &clubs)?;
+            let items = ordered.iter().map(|line| line.total).sum();
+            let delivery = rules[order.store].cost(items)?;
+            Some(Order {
+                store,
+                lines: ordered,
+                items,
+                delivery: deliveries.contains_key(&store).then_some(delivery),
+            })
+        };
+        let mut plans: Vec<Plan> = optimize::compare(&costs, &rules)
+            .into_iter()
+            .filter_map(|plan| {
+                let orders: Vec<Order> = plan.orders.iter().map(to_order).collect::<Option<_>>()?;
+                let cost = |order: &Order| order.items + order.delivery.unwrap_or_default();
+                Some(Plan {
+                    delivery_known: orders.iter().all(|order| order.delivery.is_some()),
+                    missing: plan.missing.into_iter().map(|i| lines[i].id).collect(),
+                    total: orders.iter().map(cost).sum(),
+                    proven: plan.proven,
+                    orders,
+                })
             })
             .filter(|plan: &Plan| {
                 // Nobody wants two deliveries of the same shop, and its website shows the cart of one branch only.
                 let has = |store| plan.orders.iter().any(|order| order.store == store);
                 !(has(StoreId::GuanabaraDomPedro) && has(StoreId::GuanabaraDAlmeida))
             })
-            .partition(|plan: &Plan| plan.delivery_known);
+            .collect();
+        // Lines with the same product can cost less together than the optimizer knew.
+        plans.sort_by_key(|plan| (plan.missing.len(), plan.total, plan.orders.len()));
+        let (plans, incomplete) = plans.into_iter().partition(|plan| plan.delivery_known);
         Comparison {
             lines,
             deliveries,
@@ -261,7 +303,8 @@ mod tests {
             price: Some(Money(price)),
             club_price: club.map(Money),
             max_quantity: max,
-            ..Product::new(store, "1", "P", "")
+            // Products with the same price are the same product in these tests.
+            ..Product::new(store, price.to_string(), "P", "")
         };
         (
             store,
@@ -467,6 +510,26 @@ mod tests {
         let both = |p: &Plan| p.orders.iter().filter(|o| o.store != Nicolini).count() == 2;
         assert_eq!(result.plans.len(), 5);
         assert!(!result.plans.iter().any(both));
+    }
+
+    #[test]
+    fn counts_a_club_limit_and_the_stock_for_all_lines_with_the_same_product() {
+        let total = |limit, stock| {
+            let lines = [1, 2].map(|id| {
+                let (store, mut choice) = choice(StoreId::Peruzzo, 500, Some(400), 2, Some(stock));
+                choice.product.as_mut().unwrap().club_limit = Some(limit);
+                line(id, [(store, choice)])
+            });
+            let (fees, clubs) = ([(StoreId::Peruzzo, fee(0))], [StoreId::Peruzzo]);
+            let result = Comparison::new(lines.to_vec(), fees.into(), clubs.into());
+            let plan = result.plans.into_iter().next()?;
+            let lines: Vec<i64> = plan.orders[0].lines.iter().map(|l| l.total.0).collect();
+            assert_eq!(lines.iter().sum::<i64>(), plan.total.0);
+            Some(plan.total)
+        };
+        assert_eq!(total(4, 4), Some(Money(1600)));
+        assert_eq!(total(3, 4), Some(Money(1700)));
+        assert_eq!(total(4, 3), None);
     }
 
     #[test]
