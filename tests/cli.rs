@@ -690,6 +690,138 @@ fn four_candies_cost_the_price_from_four_units() {
 }
 
 #[test]
+fn a_cart_is_filled_after_the_approval_and_only_once() {
+    let user = User::at(&[Nicolini, StokCenter]);
+    user.list(&["milk", "candy"], &[Nicolini, StokCenter]);
+    let requests = || user.stores.state()["requests"].clone();
+    let before = requests();
+    says(&user.fails(["fill"]), "the user approved no plan");
+    assert_eq!(requests(), before);
+
+    let page = user.open_page();
+    page.pick(&[(Nicolini, &["milk"]), (StokCenter, &["candy"])]);
+    let changes = user.stores.changes();
+    // Nobody runs a command here. The page starts the fill.
+    let data = page.approve(&[Nicolini, StokCenter]);
+    assert_eq!(user.cart(Nicolini), [("milk", 12.0)].into());
+    assert_eq!(user.cart(StokCenter), [("candy", 4.0)].into());
+    assert_eq!(user.stores.changes(), changes + 2);
+    let before = requests();
+    let filled = user.ok(["fill"]);
+    for store in ["nicolini", "stok-center"] {
+        says(&filled, data["fills"][store]["message"].as_str().unwrap());
+    }
+    assert_eq!(user.ok(["fill"]), filled);
+    assert_eq!(requests(), before);
+}
+
+#[test]
+fn two_runs_at_once_change_a_cart_only_once() {
+    let user = User::at(&[Nicolini, StokCenter]);
+    user.list(&["milk", "rice", "water", "candy"], &[Nicolini, StokCenter]);
+    let page = user.open_page();
+    page.pick(&[
+        (Nicolini, &["milk", "rice"]),
+        (StokCenter, &["water", "candy"]),
+    ]);
+    let changes = user.stores.changes();
+    let runs = [(); 2].map(|()| user.start(["fill", "--wait", "1"]));
+    page.click(&[Nicolini, StokCenter]);
+    let [first, second] = runs.map(finish);
+    assert!(first.works && second.works, "{}{}", first.err, second.err);
+    assert_eq!(first.out, second.out);
+    assert_eq!(user.cart(Nicolini), [("milk", 12.0), ("rice", 2.0)].into());
+    assert_eq!(
+        user.cart(StokCenter),
+        [("candy", 4.0), ("water", 6.0)].into()
+    );
+    assert_eq!(user.stores.changes(), changes + 4);
+}
+
+#[test]
+fn a_new_plan_leaves_the_products_of_the_user_in_the_old_cart() {
+    let user = User::at(&[Nicolini, StokCenter]);
+    let put = |good, quantity| {
+        let sku = product(StokCenter, good).sku;
+        user.stores.put(StokCenter, &sku, quantity);
+    };
+    put("beans", 1);
+    put("water", 1);
+    user.list(&["milk", "water", "candy"], &[Nicolini, StokCenter]);
+    let page = user.open_page();
+    page.approve(&[StokCenter]);
+    let expected = [
+        ("beans", 1.0),
+        ("milk", 12.0),
+        ("water", 6.0),
+        ("candy", 4.0),
+    ];
+    assert_eq!(user.cart(StokCenter), expected.into());
+
+    // The user changes the candy on the website, so it is not a product of the tool any more.
+    put("candy", 5);
+    page.approve(&[Nicolini]);
+    let expected = [("beans", 1.0), ("water", 1.0), ("candy", 5.0)];
+    assert_eq!(user.cart(StokCenter), expected.into());
+    let expected = [("milk", 12.0), ("water", 6.0), ("candy", 4.0)];
+    assert_eq!(user.cart(Nicolini), expected.into());
+    says(
+        &user.ok(["fill"]),
+        "Stok Center: 2 products of your last plan left it. The cart also has 2 products from before.",
+    );
+}
+
+#[test]
+fn a_payment_that_nobody_reported_stops_the_next_plan() {
+    let user = User::at(&[Treichel, Nicolini]);
+    user.list(&["rice", "milk"], &[Treichel, Nicolini]);
+    user.ok(["set", &format!("{}:10", user.line("rice"))]);
+    let page = user.open_page();
+    page.pick(&[(Treichel, &["rice"]), (Nicolini, &["milk"])]);
+    page.approve(&[Treichel, Nicolini]);
+    // Treichel starts a cart with another number after an order.
+    user.stores.pay(Treichel);
+    let changes = user.stores.changes();
+
+    page.pick(&[(Nicolini, &["rice"])]);
+    page.approve(&[Nicolini]);
+    let reason = user.fails(["fill"]);
+    says(
+        &reason,
+        "Treichel: The products of the last fill are no longer in this cart. Did you pay for them?",
+    );
+    says(&reason, "groceries paid treichel");
+    says(&reason, "groceries fill --again treichel");
+    assert_eq!(user.stores.changes(), changes);
+    assert_eq!(user.cart(Nicolini), [("milk", 12.0)].into());
+
+    // The rice leaves the list, so the next plan has only the milk, which is in its cart already.
+    let list = user.ok(["paid", "treichel"]);
+    assert!(list.contains("leite") && !list.contains("arroz"), "{list}");
+    page.approve(&[Nicolini]);
+    user.ok(["fill"]);
+    assert_eq!(user.stores.changes(), changes);
+    assert_eq!(user.cart(Nicolini), [("milk", 12.0)].into());
+}
+
+#[test]
+fn a_cart_that_the_user_emptied_can_be_filled_again() {
+    let user = User::at(&[Nicolini, StokCenter]);
+    user.list(&["milk", "candy"], &[Nicolini, StokCenter]);
+    let page = user.open_page();
+    page.pick(&[(Nicolini, &["milk"]), (StokCenter, &["candy"])]);
+    page.approve(&[Nicolini, StokCenter]);
+    user.stores.empty(StokCenter);
+    page.approve(&[Nicolini, StokCenter]);
+    says(&user.fails(["fill"]), "Did you pay for them?");
+    assert_eq!(user.cart(StokCenter), [].into());
+    let filled = user.ok(["fill", "--again", "stok-center"]);
+    says(&filled, "Every cart is ready");
+    assert_eq!(user.cart(StokCenter), [("candy", 4.0)].into());
+    assert_eq!(user.cart(Nicolini), [("milk", 12.0)].into());
+}
+
+#[test]
 fn a_store_with_too_few_units_gives_a_failed_cart() {
     let user = User::with_everything();
     let page = user.open_page();
@@ -742,4 +874,12 @@ fn the_catalogue_of_nicolini_survives_a_broken_page() {
     assert!(run.works, "{}", run.err);
     says(&run.err, "page 2 is broken at the store");
     says(&run.err, "saved 6 products");
+}
+
+#[test]
+fn guanabara_gets_no_query_for_more_than_ten_products() {
+    let user = User::at(&[GuanabaraDomPedro]);
+    let run = user.run(["find", "--limit", "12", "linha de costura"]);
+    assert!(run.err.is_empty(), "{}", run.err);
+    assert_eq!(run.out.matches("R$ 3.50").count(), 12, "{}", run.out);
 }
