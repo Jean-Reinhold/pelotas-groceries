@@ -526,6 +526,32 @@ fn a_cookie_that_the_store_does_not_take_changes_nothing() {
 }
 
 #[test]
+fn the_first_two_commands_can_create_the_database_at_the_same_time() {
+    let user = User::new();
+    let path = user.folder.join("groceries/groceries.db");
+    for _ in 0..40 {
+        // Every command opens the database like this. Two threads can do it closer together than two commands.
+        let ready = AtomicU32::new(0);
+        let open = || {
+            ready.fetch_add(1, Ordering::SeqCst);
+            while ready.load(Ordering::SeqCst) < 2 {
+                hint::spin_loop();
+            }
+            Db::open(&path).err().map(|error| error.to_string())
+        };
+        thread::scope(|scope| {
+            let commands = [(); 2].map(|()| scope.spawn(open));
+            assert_eq!(
+                commands.map(|command| command.join().unwrap()),
+                [None, None]
+            );
+        });
+        // The next round starts without a database again.
+        fs::remove_dir_all(&user.folder).unwrap();
+    }
+}
+
+#[test]
 fn sign_ins_at_the_same_time_are_all_saved() {
     let user = User::new();
     // The first command creates the database.

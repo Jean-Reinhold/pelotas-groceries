@@ -7,7 +7,7 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
-    fs,
+    fs::{self, File},
     path::Path,
     sync::{Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -129,6 +129,9 @@ impl Db {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
+        // SQLite does not wait for another command that switches a new database to WAL at the same moment.
+        let lock = File::create(path.with_extension("lock"))?;
+        lock.lock()?;
         Db::prepare(Connection::open(path)?)
     }
 
