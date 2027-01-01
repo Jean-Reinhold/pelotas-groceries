@@ -526,6 +526,28 @@ fn a_cookie_that_the_store_does_not_take_changes_nothing() {
 }
 
 #[test]
+fn sign_ins_at_the_same_time_are_all_saved() {
+    let user = User::new();
+    // The first command creates the database.
+    user.ok(["cart"]);
+    let stores = ACCOUNTS.each_ref().map(|account| account.stores[0]);
+    for _ in 0..10 {
+        let mut commands = stores.map(|store| user.start(["login", store.slug(), "--cookie"]));
+        for (command, store) in commands.iter_mut().zip(stores) {
+            type_in(command, &user.stores.cookies(store));
+        }
+        for run in commands.map(finish) {
+            assert!(run.works, "{}", run.err);
+        }
+        let status = user.ok(["status"]);
+        // Nicolini has no accounts, and Guanabara has one for both branches.
+        assert_eq!(status.matches("  yes  ").count(), 6, "{status}");
+        // Without the file, nobody is signed in for the next round.
+        fs::remove_file(user.sessions()).unwrap();
+    }
+}
+
+#[test]
 fn an_old_access_token_is_renewed_once_and_saved() {
     let user = User::at(&[GuanabaraDomPedro, Peruzzo]);
     for store in [GuanabaraDomPedro, Peruzzo] {
