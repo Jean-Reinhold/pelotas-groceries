@@ -569,6 +569,19 @@ fn an_old_access_token_is_renewed_once_and_saved() {
 }
 
 #[test]
+fn both_branches_of_guanabara_can_renew_their_sign_in_together() {
+    let branches = [GuanabaraDomPedro, GuanabaraDAlmeida];
+    let user = User::at(&branches);
+    user.list(&["milk"], &branches);
+    // The order of the requests differs from run to run.
+    for _ in 0..10 {
+        user.stores.expire(GuanabaraDomPedro);
+        let run = user.run(["refresh"]);
+        assert!(run.works && run.err.is_empty(), "{}", run.err);
+    }
+}
+
+#[test]
 fn a_store_that_refuses_is_not_asked_again() {
     let user = User::at(&[Nicolini, Peruzzo, StokCenter]);
     user.list(&["milk", "coffee"], &[Nicolini, Peruzzo, StokCenter]);

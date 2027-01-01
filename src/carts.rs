@@ -309,6 +309,15 @@ impl<'a, H: Http> PeruzzoCart<'a, H> {
         if cart.is_customer()? {
             return Ok(cart);
         }
+        let _turn = sessions.renewal(PERUZZO)?;
+        let cookies = sessions.get(PERUZZO)?;
+        if cookies != cart.cookies {
+            // Another command renewed it in the meantime.
+            cart.cookies = cookies;
+            if cart.is_customer()? {
+                return Ok(cart);
+            }
+        }
         let answer = http.send(&Request {
             headers: &[PERUZZO_ORIGIN, ("Cookie", &header(&cart.cookies))],
             ..Request::post(&format!("{MERCAFACIL}/session/refresh"), "{}".into())
@@ -544,6 +553,16 @@ impl<'a, H: Http> OsuperCart<'a, H> {
         };
         if !cart.token.is_empty() && cart.is_customer()? {
             return Ok(cart);
+        }
+        let _turn = sessions.renewal(shop.account)?;
+        let now = sessions.get(shop.account)?;
+        if now != cookies {
+            // The other branch renewed it in the meantime.
+            cookies = now;
+            cart.token = token(&cookies, ACCESS);
+            if cart.is_customer()? {
+                return Ok(cart);
+            }
         }
         let refresh = token(&cookies, REFRESH);
         if refresh.is_empty() {
